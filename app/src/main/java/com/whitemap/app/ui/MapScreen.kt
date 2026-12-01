@@ -2,6 +2,7 @@ package com.whitemap.app.ui
 
 import android.Manifest
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -24,7 +25,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.Navigation
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.LocationSearching
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -50,13 +53,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.toSize
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
@@ -91,11 +98,19 @@ fun MapScreen(vm: MapViewModel = viewModel()) {
     val projection by vm.projection.collectAsStateWithLifecycle()
     val isRecording by vm.isRecording.collectAsStateWithLifecycle()
     val location by vm.currentLocation.collectAsStateWithLifecycle()
+    val diaryDays by vm.diaryDays.collectAsStateWithLifecycle()
+    val dayView by vm.dayView.collectAsStateWithLifecycle()
 
     val camera = remember {
         val saved = vm.savedCamera
-        MapCamera(saved?.x ?: 0.0, saved?.y ?: 0.0, saved?.scale ?: with(density) { 1.2.dp.toPx() })
+        MapCamera(
+            saved?.x ?: 0.0,
+            saved?.y ?: 0.0,
+            saved?.scale ?: with(density) { 1.2.dp.toPx() },
+            saved?.rotation ?: 0f,
+        )
     }
+    var mapSize by remember { mutableStateOf(Size.Zero) }
     var follow by rememberSaveable { mutableStateOf(vm.savedCamera?.follow ?: true) }
 
     var hasPermission by remember { mutableStateOf(context.hasLocationPermission()) }
@@ -117,7 +132,7 @@ fun MapScreen(vm: MapViewModel = viewModel()) {
         onStopOrDispose { stop() }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
-        vm.saveCamera(SavedCamera(camera.x, camera.y, camera.scale, follow))
+        vm.saveCamera(SavedCamera(camera.x, camera.y, camera.scale, follow, camera.rotation))
     }
 
     // 追従モード：現在地が動いたら地図もついていく
@@ -125,6 +140,27 @@ fun MapScreen(vm: MapViewModel = viewModel()) {
         val loc = location ?: return@LaunchedEffect
         val proj = projection ?: return@LaunchedEffect
         if (follow) camera.animateTo(proj.x(loc.longitude), proj.y(loc.latitude))
+    }
+
+    // 日記：一覧を開いているか。選んだ日は ViewModel が持つ
+    var showDiary by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = showDiary) { showDiary = false }
+    BackHandler(enabled = !showDiary && dayView != null) { vm.closeDay() }
+
+    // 日記で日を選んだら、その日に通った範囲が見えるように地図を動かす（回転はそのまま）
+    val openedDate = dayView?.day?.date
+    LaunchedEffect(openedDate, mapSize) {
+        val view = dayView ?: return@LaunchedEffect
+        if (mapSize == Size.Zero) return@LaunchedEffect
+        follow = false
+        val padding = with(density) {
+            MapCamera.Padding(left = 32.dp.toPx(), top = 150.dp.toPx(), right = 32.dp.toPx(), bottom = 170.dp.toPx())
+        }
+        val (x, y, scale) = camera.fit(
+            view.minX, view.minY, view.maxX, view.maxY, mapSize, padding,
+            maxScale = with(density) { 2.5.dp.toPx() },
+        )
+        camera.animateTo(x, y, scale, durationMillis = 600)
     }
 
     var newLandmarkAt by remember { mutableStateOf<WorldPoint?>(null) }
@@ -157,13 +193,19 @@ fun MapScreen(vm: MapViewModel = viewModel()) {
         }
     }
 
-    Box(Modifier.fillMaxSize().background(MapColors.Paper)) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(MapColors.Paper)
+            .onSizeChanged { mapSize = it.toSize() }
+    ) {
         WhiteMapCanvas(
             camera = camera,
             roads = roads,
             landmarks = landmarks,
             projection = projection,
             currentLocation = location,
+            highlight = dayView?.highlight,
             onUserGesture = { follow = false },
             onLongPress = { if (projection != null) newLandmarkAt = it },
             onLandmarkTap = { editing = it },
@@ -174,6 +216,7 @@ fun MapScreen(vm: MapViewModel = viewModel()) {
         val hint = when {
             !hasPermission -> "位置情報を許可すると、\n地図づくりを始められます。"
             projection == null -> "現在地をさがしています…"
+            dayView != null -> null
             roads.isEmpty && !isRecording -> "まだ、なにもない。\n歩いた道が、あなたの地図になる。"
             else -> null
         }
@@ -189,8 +232,20 @@ fun MapScreen(vm: MapViewModel = viewModel()) {
         }
 
         Box(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp)) {
-            // 上：記録のまとめとメニュー
-            Row(
+            // 上：記録のまとめ（日記で日を見ているときは、その日のカード）とメニュー
+            val view = dayView
+            if (view != null) {
+                val index = diaryDays.indexOfFirst { it.date == view.day.date }
+                val older = diaryDays.getOrNull(index + 1)
+                val newer = if (index > 0) diaryDays[index - 1] else null
+                DayCard(
+                    day = view.day,
+                    onOlder = older?.let { { vm.openDay(it.date) } },
+                    onNewer = newer?.let { { vm.openDay(it.date) } },
+                    onClose = { vm.closeDay() },
+                    modifier = Modifier.align(Alignment.TopStart).fillMaxWidth(),
+                )
+            } else Row(
                 Modifier.align(Alignment.TopStart).fillMaxWidth(),
                 verticalAlignment = Alignment.Top,
             ) {
@@ -201,6 +256,12 @@ fun MapScreen(vm: MapViewModel = viewModel()) {
                     recording = isRecording,
                 )
                 Spacer(Modifier.weight(1f))
+                Surface(shape = CircleShape, color = Color.White, shadowElevation = 2.dp) {
+                    IconButton(onClick = { showDiary = true }) {
+                        Icon(Icons.Outlined.AutoStories, contentDescription = "日記")
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
                 var menuOpen by remember { mutableStateOf(false) }
                 Box {
                     Surface(shape = CircleShape, color = Color.White, shadowElevation = 2.dp) {
@@ -209,6 +270,10 @@ fun MapScreen(vm: MapViewModel = viewModel()) {
                         }
                     }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text("日記") },
+                            onClick = { menuOpen = false; showDiary = true },
+                        )
                         DropdownMenuItem(
                             text = { Text("GPXで書き出す") },
                             onClick = { menuOpen = false; exportLauncher.launch("whitemap.gpx") },
@@ -227,6 +292,22 @@ fun MapScreen(vm: MapViewModel = viewModel()) {
                             onClick = { menuOpen = false; showAbout = true },
                         )
                     }
+                }
+            }
+
+            // 右上：地図を回したときだけ出る方位。押すと北が上に戻る
+            if (!camera.isNorthUp) {
+                SmallFloatingActionButton(
+                    onClick = { scope.launch { camera.animateNorthUp() } },
+                    modifier = Modifier.align(Alignment.TopEnd).padding(top = if (dayView != null) 76.dp else 60.dp),
+                    containerColor = Color.White,
+                    contentColor = MapColors.Ink,
+                ) {
+                    Icon(
+                        Icons.Filled.Navigation,
+                        contentDescription = "北を上にする",
+                        modifier = Modifier.rotate(camera.rotation),
+                    )
                 }
             }
 
@@ -278,6 +359,17 @@ fun MapScreen(vm: MapViewModel = viewModel()) {
         }
 
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(bottom = 80.dp))
+
+        if (showDiary) {
+            DiaryList(
+                days = diaryDays,
+                onOpen = { date ->
+                    vm.openDay(date)
+                    showDiary = false
+                },
+                onClose = { showDiary = false },
+            )
+        }
     }
 
     newLandmarkAt?.let { at ->
@@ -324,7 +416,8 @@ fun MapScreen(vm: MapViewModel = viewModel()) {
                         "・「道をつくる」を押して出かけると、通ったところが道になります（画面を消していても記録します）。\n" +
                         "・同じところを何度も通ると、その道はだんだん濃くなります。\n" +
                         "・地図を長押しすると、そこに目印を書きこめます。目印をタップすると名前の変更・削除ができます。\n" +
-                        "・2本指で拡大・縮小、ダブルタップで拡大。\n" +
+                        "・2本指で拡大・縮小、2本指をひねると回転、ダブルタップで拡大。回したときは右上の矢印で北が上に戻ります。\n" +
+                        "・右上の本のボタンで日記を開くと、日ごとに歩いた道を見返せます。\n" +
                         "・記録は端末の中だけに保存されます。メニューの「GPXで書き出す」で控えを取り、「GPXから読みこむ」で戻せます（機種変更や入れ直しのときに）。\n\n" +
                         "バージョン $versionName"
                 )

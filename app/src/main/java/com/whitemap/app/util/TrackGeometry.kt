@@ -58,27 +58,7 @@ object TrackGeometry {
         if (points.isEmpty()) return RoadNetwork.EMPTY
 
         // 1) 連続した区間（run）に分け、近すぎる点を間引く
-        val runs = ArrayList<List<PointEntity>>()
-        var current = ArrayList<PointEntity>()
-        var total = 0.0
-        var prev: PointEntity? = null
-        for (p in points) {
-            val last = prev
-            if (last != null) {
-                val d = Geo.distanceMeters(last.lat, last.lon, p.lat, p.lon)
-                if (last.trackId != p.trackId || !isContinuous(d, p.time - last.time)) {
-                    runs.add(current)
-                    current = ArrayList()
-                } else if (d < MIN_STEP_M) {
-                    continue
-                } else {
-                    total += d
-                }
-            }
-            current.add(p)
-            prev = p
-        }
-        runs.add(current)
+        val (runs, total) = splitRuns(points)
 
         val projected = runs.map { run ->
             DoubleArray(run.size * 2).also { a ->
@@ -163,8 +143,38 @@ object TrackGeometry {
         return RoadNetwork(strokes, total)
     }
 
+    /**
+     * 点の列を、1 本の線としてつながる区間（run）に分け、近すぎる点を間引く。
+     * 戻り値は (区間のリスト, 総延長 m)。points は trackId → time の順に並んでいること。
+     */
+    fun splitRuns(points: List<PointEntity>): Pair<List<List<PointEntity>>, Double> {
+        if (points.isEmpty()) return emptyList<List<PointEntity>>() to 0.0
+        val runs = ArrayList<List<PointEntity>>()
+        var current = ArrayList<PointEntity>()
+        var total = 0.0
+        var prev: PointEntity? = null
+        for (p in points) {
+            val last = prev
+            if (last != null) {
+                val d = Geo.distanceMeters(last.lat, last.lon, p.lat, p.lon)
+                if (last.trackId != p.trackId || !isContinuous(d, p.time - last.time)) {
+                    runs.add(current)
+                    current = ArrayList()
+                } else if (d < MIN_STEP_M) {
+                    continue
+                } else {
+                    total += d
+                }
+            }
+            current.add(p)
+            prev = p
+        }
+        runs.add(current)
+        return runs to total
+    }
+
     /** 2 点を 1 本の線としてつないでよいか。近いか、短い時間で（ありえる速さで）移動していればつなぐ。 */
-    private fun isContinuous(distanceM: Double, elapsedMs: Long): Boolean {
+    fun isContinuous(distanceM: Double, elapsedMs: Long): Boolean {
         if (distanceM <= MAX_JOIN_DISTANCE_M) return true
         if (elapsedMs !in 1..MAX_JOIN_GAP_MS) return false
         return distanceM / (elapsedMs / 1000.0) < Geo.MAX_PLAUSIBLE_SPEED_MPS

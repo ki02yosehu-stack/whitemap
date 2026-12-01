@@ -11,10 +11,13 @@ import com.whitemap.app.data.LandmarkEntity
 import com.whitemap.app.data.SavedCamera
 import com.whitemap.app.location.CurrentLocation
 import com.whitemap.app.location.TrackingService
+import com.whitemap.app.util.Diary
+import com.whitemap.app.util.DiaryDay
 import com.whitemap.app.util.GpxWriter
 import com.whitemap.app.util.LocalProjection
 import com.whitemap.app.util.RoadNetwork
 import com.whitemap.app.util.TrackGeometry
+import com.whitemap.app.util.WorldPoint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -24,9 +27,13 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.LocalDate
+import java.time.ZoneId
 
 class MapViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as WhiteMapApp
@@ -37,12 +44,56 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     /** 地図の座標系。最初の位置が分かるまでは null（何も描けない）。 */
     val projection: StateFlow<LocalProjection?> = _projection.asStateFlow()
 
+    /** 記録したすべての点（道・日記の両方で使うので 1 回だけ読む）。 */
+    private val points = dao.observePoints()
+        .shareIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), replay = 1)
+
     val roads: StateFlow<RoadNetwork> =
-        combine(dao.observePoints(), _projection.filterNotNull()) { points, proj ->
+        combine(points, _projection.filterNotNull()) { points, proj ->
             TrackGeometry.build(points, proj)
         }
             .flowOn(Dispatchers.Default)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RoadNetwork.EMPTY)
+
+    // ---- 日記 ----
+
+    /** 記録のある日（新しい順）。 */
+    val diaryDays: StateFlow<List<DiaryDay>> =
+        points.map { Diary.days(it, ZoneId.systemDefault()) }
+            .flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    private val selectedDate = MutableStateFlow<LocalDate?>(null)
+
+    /** 日記で見ている日。null ならふだんの地図。 */
+    val dayView: StateFlow<DayView?> =
+        combine(points, _projection, selectedDate, diaryDays) { points, proj, date, days ->
+            if (date == null || proj == null) return@combine null
+            val day = days.firstOrNull { it.date == date } ?: return@combine null
+            val dayPoints = Diary.pointsOn(points, date, ZoneId.systemDefault())
+            val first = dayPoints.minByOrNull { it.time }
+            val last = dayPoints.maxByOrNull { it.time }
+            DayView(
+                day = day,
+                highlight = DayHighlight(
+                    roads = TrackGeometry.build(dayPoints, proj),
+                    start = first?.let { WorldPoint(proj.x(it.lon), proj.y(it.lat)) },
+                    end = last?.let { WorldPoint(proj.x(it.lon), proj.y(it.lat)) },
+                ),
+                minX = proj.x(day.minLon), maxX = proj.x(day.maxLon),
+                minY = proj.y(day.maxLat), maxY = proj.y(day.minLat),
+            )
+        }
+            .flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    fun openDay(date: LocalDate) {
+        selectedDate.value = date
+    }
+
+    fun closeDay() {
+        selectedDate.value = null
+    }
 
     val landmarks: StateFlow<List<LandmarkEntity>> =
         dao.observeLandmarks().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -120,3 +171,13 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         }.getOrNull()
     }
 }
+
+/** 日記で見ている 1 日。minX〜maxY はその日に通った範囲（ローカル座標）。 */
+class DayView(
+    val day: DiaryDay,
+    val highlight: DayHighlight,
+    val minX: Double,
+    val maxX: Double,
+    val minY: Double,
+    val maxY: Double,
+)

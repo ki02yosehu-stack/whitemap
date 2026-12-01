@@ -3,7 +3,6 @@ package com.whitemap.app.ui
 import android.location.Location
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -31,7 +30,9 @@ import com.whitemap.app.data.LandmarkEntity
 import com.whitemap.app.util.LocalProjection
 import com.whitemap.app.util.RoadNetwork
 import com.whitemap.app.util.TrackGeometry
+import com.whitemap.app.util.RoadStroke
 import com.whitemap.app.util.WorldPoint
+import kotlin.math.ceil
 import kotlin.math.floor
 
 object MapColors {
@@ -58,6 +59,27 @@ object RoadStyle {
     val widthsDp = listOf(2.0f, 2.4f, 2.8f, 3.2f)
 
     fun index(level: Int): Int = (level - 1).coerceIn(0, colors.lastIndex)
+
+    /** 日記で 1 日を見ているとき：その日以外の道（薄く・細く）と、その日の道。 */
+    val fadedColor = Color(0xFFDDDDDD)
+    const val FADED_WIDTH_DP = 1.6f
+    val dayColor = Color(0xFF000000)
+    const val DAY_WIDTH_DP = 3.2f
+}
+
+/** 日記で選んだ 1 日の道と、その日の出発・到着地点。 */
+class DayHighlight(val roads: RoadNetwork, val start: WorldPoint?, val end: WorldPoint?)
+
+private fun pathOf(strokes: List<RoadStroke>): Path = Path().apply {
+    for (stroke in strokes) {
+        val c = stroke.coords
+        moveTo(c[0], c[1])
+        var i = 2
+        while (i < c.size) {
+            lineTo(c[i], c[i + 1])
+            i += 2
+        }
+    }
 }
 
 @Composable
@@ -67,6 +89,7 @@ fun WhiteMapCanvas(
     landmarks: List<LandmarkEntity>,
     projection: LocalProjection?,
     currentLocation: Location?,
+    highlight: DayHighlight?,
     onUserGesture: () -> Unit,
     onLongPress: (WorldPoint) -> Unit,
     onLandmarkTap: (LandmarkEntity) -> Unit,
@@ -77,20 +100,10 @@ fun WhiteMapCanvas(
         roads.strokes
             .groupBy { RoadStyle.index(it.level) }
             .toSortedMap()
-            .map { (styleIndex, strokes) ->
-                styleIndex to Path().apply {
-                    for (stroke in strokes) {
-                        val c = stroke.coords
-                        moveTo(c[0], c[1])
-                        var i = 2
-                        while (i < c.size) {
-                            lineTo(c[i], c[i + 1])
-                            i += 2
-                        }
-                    }
-                }
-            }
+            .map { (styleIndex, strokes) -> styleIndex to pathOf(strokes) }
     }
+    val allRoadsPath = remember(roads) { pathOf(roads.strokes) }
+    val dayPath = remember(highlight) { highlight?.let { pathOf(it.roads.strokes) } }
     val textMeasurer = rememberTextMeasurer()
     val labelStyle = remember {
         TextStyle(color = MapColors.Ink, fontSize = 12.sp, fontWeight = FontWeight.Medium)
@@ -108,11 +121,9 @@ fun WhiteMapCanvas(
     Canvas(
         modifier = modifier
             .pointerInput(camera) {
-                detectTransformGestures { centroid, pan, zoom, _ ->
+                detectMapGestures { centroid, pan, zoom, rotation ->
                     gestureCallback()
-                    val s = size.toSize()
-                    if (zoom != 1f) camera.zoomAround(centroid, zoom, s)
-                    camera.pan(pan.x, pan.y)
+                    camera.transform(centroid, pan, zoom, rotation, size.toSize())
                 }
             }
             .pointerInput(camera) {
@@ -136,25 +147,42 @@ fun WhiteMapCanvas(
             },
     ) {
         drawRect(MapColors.Paper)
-        drawGrid(camera)
 
-        // --- 道（黒の単線。何度も通ったところほど濃く） ---
+        // --- 方眼と道（地図といっしょに拡大・回転する） ---
         val s = camera.scale
-        val roadWidthsPx = RoadStyle.widthsDp.map { it.dp.toPx() }
         withTransform({
             translate(size.width / 2, size.height / 2)
+            rotate(camera.rotation, pivot = Offset.Zero)
             scale(s, s, pivot = Offset.Zero)
             translate(-camera.x.toFloat(), -camera.y.toFloat())
         }) {
-            for ((styleIndex, path) in roadPaths) {
-                drawPath(
-                    path, RoadStyle.colors[styleIndex],
-                    style = Stroke(
-                        width = roadWidthsPx[styleIndex] / s,
-                        cap = StrokeCap.Round,
-                        join = StrokeJoin.Round,
-                    ),
-                )
+            drawGrid(camera)
+            val round = { widthDp: Float ->
+                Stroke(width = widthDp.dp.toPx() / s, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            }
+            if (dayPath == null) {
+                // 黒の単線。何度も通ったところほど濃く
+                for ((styleIndex, path) in roadPaths) {
+                    drawPath(path, RoadStyle.colors[styleIndex], style = round(RoadStyle.widthsDp[styleIndex]))
+                }
+            } else {
+                // 日記：これまでの地図は薄く残し、その日の道だけをはっきり
+                drawPath(allRoadsPath, RoadStyle.fadedColor, style = round(RoadStyle.FADED_WIDTH_DP))
+                drawPath(dayPath, RoadStyle.dayColor, style = round(RoadStyle.DAY_WIDTH_DP))
+            }
+        }
+
+        // --- その日の出発（白丸）と到着（黒丸） ---
+        if (highlight != null) {
+            highlight.start?.let {
+                val p = camera.worldToScreen(it.x, it.y, size)
+                drawCircle(MapColors.Ink, radius = 6.dp.toPx(), center = p)
+                drawCircle(Color.White, radius = 4.dp.toPx(), center = p)
+            }
+            highlight.end?.let {
+                val p = camera.worldToScreen(it.x, it.y, size)
+                drawCircle(Color.White, radius = 7.dp.toPx(), center = p)
+                drawCircle(MapColors.Ink, radius = 5.dp.toPx(), center = p)
             }
         }
 
@@ -184,7 +212,7 @@ fun WhiteMapCanvas(
             val p = camera.worldToScreen(
                 projection.x(currentLocation.longitude), projection.y(currentLocation.latitude), size,
             )
-            val accPx = currentLocation.accuracy * s
+            val accPx = currentLocation.accuracy * camera.scale
             if (accPx > 10.dp.toPx()) drawCircle(MapColors.MeHalo, radius = accPx, center = p)
             drawCircle(Color.White, radius = 9.dp.toPx(), center = p)
             drawCircle(MapColors.Me, radius = 6.dp.toPx(), center = p)
@@ -192,24 +220,33 @@ fun WhiteMapCanvas(
     }
 }
 
-/** ほとんど見えないくらいの方眼。真っ白な紙の上でも、動かしていることが分かるように。 */
+/**
+ * ほとんど見えないくらいの方眼。真っ白な紙の上でも、動かしたり回したりしていることが分かるように。
+ * 地図の座標（メートル）で描くので、回転すると方眼も一緒に回る。
+ */
 private fun DrawScope.drawGrid(camera: MapCamera) {
-    val spacingM = TrackGeometry.niceDistance(160.dp.toPx() / camera.scale.toDouble())
-    val spacingPx = (spacingM * camera.scale).toFloat()
-    if (spacingPx < 8f) return
-    val left = camera.x - size.width / 2 / camera.scale
-    val top = camera.y - size.height / 2 / camera.scale
-    val startX = ((floor(left / spacingM) * spacingM - camera.x) * camera.scale + size.width / 2).toFloat()
-    val startY = ((floor(top / spacingM) * spacingM - camera.y) * camera.scale + size.height / 2).toFloat()
-    val stroke = 1.dp.toPx()
-    var gx = startX
-    while (gx < size.width) {
-        drawLine(MapColors.Grid, Offset(gx, 0f), Offset(gx, size.height), stroke)
-        gx += spacingPx
+    val scale = camera.scale
+    // DrawScope の size は変換前の画面の大きさ
+    val screen = size
+    val spacingM = TrackGeometry.niceDistance(160.dp.toPx() / scale.toDouble())
+    if (spacingM * scale < 8f) return
+    // 画面の四隅が地図のどこに当たるかから、描く範囲を決める
+    val corners = listOf(
+        Offset.Zero, Offset(screen.width, 0f), Offset(0f, screen.height), Offset(screen.width, screen.height),
+    ).map { camera.screenToWorld(it, screen) }
+    val minX = floor(corners.minOf { it.x } / spacingM) * spacingM
+    val maxX = ceil(corners.maxOf { it.x } / spacingM) * spacingM
+    val minY = floor(corners.minOf { it.y } / spacingM) * spacingM
+    val maxY = ceil(corners.maxOf { it.y } / spacingM) * spacingM
+    val stroke = 1.dp.toPx() / scale
+    var gx = minX
+    while (gx <= maxX) {
+        drawLine(MapColors.Grid, Offset(gx.toFloat(), minY.toFloat()), Offset(gx.toFloat(), maxY.toFloat()), stroke)
+        gx += spacingM
     }
-    var gy = startY
-    while (gy < size.height) {
-        drawLine(MapColors.Grid, Offset(0f, gy), Offset(size.width, gy), stroke)
-        gy += spacingPx
+    var gy = minY
+    while (gy <= maxY) {
+        drawLine(MapColors.Grid, Offset(minX.toFloat(), gy.toFloat()), Offset(maxX.toFloat(), gy.toFloat()), stroke)
+        gy += spacingM
     }
 }

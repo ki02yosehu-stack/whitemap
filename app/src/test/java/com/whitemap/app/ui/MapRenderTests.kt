@@ -6,12 +6,18 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import com.whitemap.app.WhiteMapApp
 import com.whitemap.app.data.LandmarkEntity
 import com.whitemap.app.data.PointEntity
+import com.whitemap.app.data.SavedCamera
 import com.whitemap.app.data.TrackEntity
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -22,6 +28,8 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
+import java.time.LocalDate
+import java.time.ZoneId
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -48,6 +56,70 @@ abstract class MapRenderTestBase {
             Manifest.permission.ACCESS_COARSE_LOCATION,
             Manifest.permission.POST_NOTIFICATIONS,
         )
+    }
+
+    protected val lat0 = 35.6812
+    protected val lon0 = 139.7671
+    private val dLat = 1 / 111_133.0
+    private val dLon = 1 / (111_319.0 * cos(Math.toRadians(lat0)))
+
+    /**
+     * 3 日分の散歩を入れる（おととい・昨日・今日。どの日も朝 9 時から）。
+     * - おととい: 大通り + 南の路地
+     * - 昨日: 大通り + 川沿い
+     * - 今日: 大通り + 北へ抜ける道
+     */
+    protected fun seedThreeDays() {
+        app.prefs.setOrigin(lat0, lon0)
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        val mainStreet = (0..40).map { -200.0 + it * 10 to -40.0 }
+        val alley = (0..25).map { -120.0 to -40.0 - it * 7 } + (1..15).map { -120.0 + it * 9 to -215.0 }
+        val river = (0..60).map { val a = it / 60.0 * Math.PI; -150.0 + it * 6 to 120 + 60 * sin(a * 2) }
+        val north = (0..30).map { 20.0 to -40.0 + it * 8 } + (1..20).map { 20.0 + it * 6 to 200.0 - it * 4 }
+        val plan = listOf(
+            2L to listOf(mainStreet, alley),
+            1L to listOf(river, mainStreet.reversed()),
+            0L to listOf(mainStreet, north),
+        )
+        runBlocking {
+            val dao = app.database.mapDao()
+            for ((daysAgo, trips) in plan) {
+                var t = today.minusDays(daysAgo).atTime(9, 0).atZone(zone).toInstant().toEpochMilli()
+                for (coords in trips) {
+                    val id = dao.insertTrack(TrackEntity(startTime = t))
+                    for ((east, northM) in coords) {
+                        t += 4_000
+                        dao.insertPoint(
+                            PointEntity(trackId = id, lat = lat0 + northM * dLat, lon = lon0 + east * dLon, time = t, accuracy = 5f)
+                        )
+                    }
+                    t += 3 * 3_600_000L // 次の散歩は 3 時間後
+                }
+            }
+            dao.insertLandmark(LandmarkEntity(lat = lat0 - 40 * dLat, lon = lon0 + 20 * dLon, name = "パン屋", createdAt = 1))
+        }
+    }
+
+    /** グレーの画素を、明るさごとに数える。 */
+    protected fun countGray(bmp: Bitmap, range: IntRange): Int {
+        var n = 0
+        for (x in 0 until bmp.width step 2) for (y in 0 until bmp.height step 2) {
+            val c = bmp.getPixel(x, y)
+            val r = (c shr 16) and 0xFF
+            val g = (c shr 8) and 0xFF
+            val b = c and 0xFF
+            if (r == g && g == b && r in range) n++
+        }
+        return n
+    }
+
+    /** 地図に道が出るまで（合計距離が 0 m でなくなるまで）待つ。データの読みこみは別スレッドで進むため。 */
+    protected fun waitForRoads() {
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithText("旅", substring = true).fetchSemanticsNodes().isNotEmpty() &&
+                compose.onAllNodesWithText("0 m").fetchSemanticsNodes().isEmpty()
+        }
     }
 
     protected fun save(name: String): Bitmap {
@@ -112,8 +184,7 @@ class RoadsMapRenderTest : MapRenderTestBase() {
             dao.insertLandmark(LandmarkEntity(lat = lat0 - 40 * dLat, lon = lon0 + 20 * dLon, name = "パン屋", createdAt = 2))
         }
         compose.setContent { MapScreen() }
-        compose.waitUntil(5_000) { runBlocking { app.database.mapDao().allPoints().isNotEmpty() } }
-        compose.mainClock.advanceTimeBy(2_000)
+        waitForRoads()
         val bmp = save("roads")
         // 薄い道（1回）と真っ黒な道（4回）の両方が描かれていること
         var light = 0
@@ -129,5 +200,77 @@ class RoadsMapRenderTest : MapRenderTestBase() {
         }
         assertTrue("once-walked roads should be drawn (px=$light)", light > 100)
         assertTrue("often-walked roads should be black (px=$black)", black > 100)
+    }
+}
+
+/** 日記の一覧。 */
+class DiaryListRenderTest : MapRenderTestBase() {
+    @Test
+    fun rendersDiaryList() {
+        grant()
+        seedThreeDays()
+        compose.setContent { MapScreen() }
+        waitForRoads()
+        compose.onNodeWithContentDescription("日記").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("3 日分").assertExists()
+        compose.onNodeWithText("今日", substring = true).assertExists()
+        compose.onNodeWithText("昨日", substring = true).assertExists()
+        assertEquals(3, compose.onAllNodesWithText("旅 2 回").fetchSemanticsNodes().size)
+        save("diary-list")
+    }
+}
+
+/** 日記から 1 日を開いたところ。 */
+class DiaryDayRenderTest : MapRenderTestBase() {
+    @Test
+    fun rendersOneDayOverFadedMap() {
+        grant()
+        seedThreeDays()
+        compose.setContent { MapScreen() }
+        waitForRoads()
+        compose.onNodeWithContentDescription("日記").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("昨日", substring = true).performClick()
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.onNodeWithContentDescription("日記をとじる").assertExists()
+        val bmp = save("diary-day")
+        // その日の道（黒）と、ほかの日の道（薄いグレー）の両方がある
+        val black = countGray(bmp, 0..0x08)
+        val faded = countGray(bmp, 0xD4..0xE4)
+        assertTrue("black=$black", black > 300)
+        assertTrue("faded=$faded", faded > 100)
+
+        // 前の日へ
+        compose.onNodeWithContentDescription("前の日").performClick()
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(1_000)
+        save("diary-day-older")
+        // とじると、ふだんの地図に戻る
+        compose.onNodeWithContentDescription("日記をとじる").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("旅 6 回", substring = true).assertExists()
+    }
+}
+
+/** 回転した地図。 */
+class RotatedMapRenderTest : MapRenderTestBase() {
+    @Test
+    fun rendersRotatedMapAndResetsToNorthUp() {
+        grant()
+        seedThreeDays()
+        // xxhdpi なので 1.2dp/m = 3.6px/m（ふだんの初期表示と同じ縮尺）
+        app.prefs.setCamera(SavedCamera(x = -40.0, y = 0.0, scale = 3.6f, follow = false, rotation = 30f))
+        compose.setContent { MapScreen() }
+        waitForRoads()
+        compose.onNodeWithContentDescription("北を上にする").assertExists()
+        save("rotated")
+
+        compose.onNodeWithContentDescription("北を上にする").performClick()
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.onNodeWithContentDescription("北を上にする").assertDoesNotExist()
+        save("rotated-reset")
     }
 }

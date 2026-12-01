@@ -29,6 +29,7 @@ class MapPrefs(context: Context) {
             y = Double.fromBits(prefs.getLong(KEY_CAM_Y, 0)),
             scale = prefs.getFloat(KEY_CAM_SCALE, 1f),
             follow = prefs.getBoolean(KEY_CAM_FOLLOW, true),
+            rotation = prefs.getFloat(KEY_CAM_ROTATION, 0f),
         )
     }
 
@@ -38,6 +39,7 @@ class MapPrefs(context: Context) {
             .putLong(KEY_CAM_Y, camera.y.toRawBits())
             .putFloat(KEY_CAM_SCALE, camera.scale)
             .putBoolean(KEY_CAM_FOLLOW, camera.follow)
+            .putFloat(KEY_CAM_ROTATION, camera.rotation)
             .apply()
     }
 
@@ -48,7 +50,15 @@ class MapPrefs(context: Context) {
         const val KEY_CAM_Y = "cam_y"
         const val KEY_CAM_SCALE = "cam_scale"
         const val KEY_CAM_FOLLOW = "cam_follow"
+        const val KEY_CAM_ROTATION = "cam_rotation"
     }
 }
 
-data class SavedCamera(val x: Double, val y: Double, val scale: Float, val follow: Boolean)
+data class SavedCamera(
+    val x: Double,
+    val y: Double,
+    val scale: Float,
+    val follow: Boolean,
+    /** 地図の回転（度、時計回り）。0.2.0 以前の保存データにはないので 0（北が上）になる。 */
+    val rotation: Float = 0f,
+)
