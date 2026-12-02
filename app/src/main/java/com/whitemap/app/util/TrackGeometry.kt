@@ -5,7 +5,7 @@ import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.ceil
 import kotlin.math.floor
-import kotlin.math.hypot
+import kotlin.math.sqrt
 
 /**
  * 描画用の 1 本の線。
@@ -21,6 +21,9 @@ data class RoadNetwork(
     val totalMeters: Double,
 ) {
     val isEmpty: Boolean get() = strokes.isEmpty()
+
+    /** 描画用に、細かさと区画ごとに分けたもの。時間がかかるので、画面の外（裏のスレッド）で先に作っておく。 */
+    val layers: RoadLayers by lazy { RoadLayers.build(strokes) }
 
     companion object {
         val EMPTY = RoadNetwork(emptyList(), 0.0)
@@ -85,7 +88,7 @@ object TrackGeometry {
                 val y1 = xy[i * 2 + 1]
                 val t0 = run[i - 1].time
                 val t1 = run[i].time
-                val steps = ceil(hypot(x1 - x0, y1 - y0) / (CELL_M / 2)).toInt().coerceAtLeast(1)
+                val steps = ceil(length(x1 - x0, y1 - y0) / (CELL_M / 2)).toInt().coerceAtLeast(1)
                 for (k in 1..steps) {
                     val f = k.toDouble() / steps
                     visits.touch(
@@ -180,6 +183,9 @@ object TrackGeometry {
         return distanceM / (elapsedMs / 1000.0) < Geo.MAX_PLAUSIBLE_SPEED_MPS
     }
 
+    /** Math.hypot より速い（ここではオーバーフローの心配がない）。 */
+    private fun length(dx: Double, dy: Double): Double = sqrt(dx * dx + dy * dy)
+
     /** 道の向きを区別する数（180° を [ORIENTATION_BINS] 等分。行きと帰りは同じ向き扱い）。 */
     const val ORIENTATION_BINS = 8
 
@@ -190,7 +196,7 @@ object TrackGeometry {
         val b = minOf(i + 1, n - 1)
         val dx = xy[b * 2] - xy[a * 2]
         val dy = xy[b * 2 + 1] - xy[a * 2 + 1]
-        val len = hypot(dx, dy)
+        val len = length(dx, dy)
         return if (len == 0.0) 1.0 to 0.0 else dx / len to dy / len
     }
 
@@ -235,57 +241,105 @@ object TrackGeometry {
  * 行って戻ってきた道や、別の日にまた歩いた道は濃くなる。
  */
 private class VisitCounter {
-    private class Cell {
-        var count = 0
-        var lastTrack = Long.MIN_VALUE
-        var lastTime = 0L
-        var lastSample = -1L
-        // そのマス・その向きで実際に通った位置の合計（平均の線を出すため）
-        var sumX = 0.0
-        var sumY = 0.0
-        var samples = 0
+    // マスごとの値は、オブジェクトを作らずに配列で持つ（点が数万あるとマスは数十万になるため）
+    private val index = LongIntMap()
+    private var count = IntArray(INITIAL)
+    private var lastTrack = LongArray(INITIAL)
+    private var lastTime = LongArray(INITIAL)
+    private var lastSample = LongArray(INITIAL)
+    // そのマス・その向きで実際に通った位置の合計（平均の線を出すため）
+    private var sumX = DoubleArray(INITIAL)
+    private var sumY = DoubleArray(INITIAL)
+    private var samples = IntArray(INITIAL)
+    private var size = 0
+    private var sample = 0L
+
+    private fun cellOf(key: Long): Int {
+        val found = index.get(key)
+        if (found >= 0) return found
+        if (size == count.size) grow()
+        val c = size++
+        index.put(key, c)
+        return c
     }
 
-    private val cells = HashMap<Long, Cell>()
-    private var sample = 0L
+    private fun grow() {
+        val n = count.size * 2
+        count = count.copyOf(n)
+        lastTrack = lastTrack.copyOf(n)
+        lastTime = lastTime.copyOf(n)
+        lastSample = lastSample.copyOf(n)
+        sumX = sumX.copyOf(n)
+        sumY = sumY.copyOf(n)
+        samples = samples.copyOf(n)
+    }
+
+    // 直前に調べたマスのまわり 27 マスの番号。続く点はたいてい同じマスにあるので、表を引き直さずに済む
+    private val near = IntArray(27)
+    private var nearKey = Long.MIN_VALUE
+
+    private fun neighborsForWrite(cx: Int, cy: Int, bin: Int): IntArray {
+        val k = key(cx, cy, bin)
+        if (k != nearKey) {
+            var j = 0
+            for (dx in -1..1) for (dy in -1..1) for (db in -1..1) near[j++] = cellOf(key(cx + dx, cy + dy, bin + db))
+            nearKey = k
+        }
+        return near
+    }
 
     fun touch(x: Double, y: Double, track: Long, time: Long, bin: Int) {
         sample++
         val cx = cellIndex(x)
         val cy = cellIndex(y)
-        for (dx in -1..1) for (dy in -1..1) for (db in -1..1) {
-            val cell = cells.getOrPut(key(cx + dx, cy + dy, bin + db)) { Cell() }
-            val isNewVisit = cell.count == 0 ||
-                cell.lastTrack != track ||
-                (cell.lastSample != sample - 1 && time - cell.lastTime >= TrackGeometry.REVISIT_GAP_MS)
-            if (isNewVisit) cell.count++
-            cell.lastTrack = track
-            cell.lastTime = time
-            cell.lastSample = sample
+        val cells = neighborsForWrite(cx, cy, bin)
+        for (c in cells) {
+            val isNewVisit = count[c] == 0 ||
+                lastTrack[c] != track ||
+                (lastSample[c] != sample - 1 && time - lastTime[c] >= TrackGeometry.REVISIT_GAP_MS)
+            if (isNewVisit) count[c]++
+            lastTrack[c] = track
+            lastTime[c] = time
+            lastSample[c] = sample
         }
-        cells.getValue(key(cx, cy, bin)).apply {
-            sumX += x
-            sumY += y
-            samples++
-        }
+        val c = cells[13] // 真ん中（dx = dy = db = 0）
+        sumX[c] += x
+        sumY[c] += y
+        samples[c]++
     }
 
-    fun count(x: Double, y: Double, bin: Int): Int = cells[key(cellIndex(x), cellIndex(y), bin)]?.count ?: 0
+    fun count(x: Double, y: Double, bin: Int): Int {
+        val c = index.get(key(cellIndex(x), cellIndex(y), bin))
+        return if (c < 0) 0 else count[c]
+    }
 
-    /** まわりで同じ向きに通った位置の平均。 */
+    private var meanKey = Long.MIN_VALUE
+    private var meanSx = 0.0
+    private var meanSy = 0.0
+    private var meanN = 0
+
+    /** まわりで同じ向きに通った位置の平均。数え終わってから呼ぶこと（直前の結果を使い回すため）。 */
     fun mean(x: Double, y: Double, bin: Int): Pair<Double, Double> {
         val cx = cellIndex(x)
         val cy = cellIndex(y)
-        var sx = 0.0
-        var sy = 0.0
-        var n = 0
-        for (dx in -1..1) for (dy in -1..1) for (db in -1..1) {
-            val cell = cells[key(cx + dx, cy + dy, bin + db)] ?: continue
-            sx += cell.sumX
-            sy += cell.sumY
-            n += cell.samples
+        val k = key(cx, cy, bin)
+        if (k != meanKey) {
+            var sx = 0.0
+            var sy = 0.0
+            var n = 0
+            for (dx in -1..1) for (dy in -1..1) for (db in -1..1) {
+                val c = index.get(key(cx + dx, cy + dy, bin + db))
+                if (c < 0) continue
+                sx += sumX[c]
+                sy += sumY[c]
+                n += samples[c]
+            }
+            meanKey = k
+            meanSx = sx
+            meanSy = sy
+            meanN = n
         }
-        return if (n == 0) x to y else sx / n to sy / n
+        return if (meanN == 0) x to y else meanSx / meanN to meanSy / meanN
     }
 
     private fun cellIndex(v: Double): Int = floor(v / TrackGeometry.CELL_M).toInt()
@@ -294,6 +348,59 @@ private class VisitCounter {
     private fun key(cx: Int, cy: Int, bin: Int): Long {
         val b = Math.floorMod(bin, TrackGeometry.ORIENTATION_BINS).toLong()
         return ((cx.toLong() and 0xFFFFFF) shl 27) or ((cy.toLong() and 0xFFFFFF) shl 3) or b
+    }
+
+    private companion object {
+        const val INITIAL = 1024
+    }
+}
+
+/** Long → Int（0 以上）の表。ボクシングをしない、開番地法のハッシュ表。見つからなければ -1。 */
+private class LongIntMap {
+    private var keys = LongArray(2048)
+    private var values = IntArray(2048) { -1 }
+    private var used = 0
+
+    fun get(key: Long): Int {
+        val mask = keys.size - 1
+        var i = mix(key) and mask
+        while (true) {
+            val v = values[i]
+            if (v < 0) return -1
+            if (keys[i] == key) return v
+            i = (i + 1) and mask
+        }
+    }
+
+    fun put(key: Long, value: Int) {
+        if ((used + 1) * 2 > keys.size) rehash()
+        val mask = keys.size - 1
+        var i = mix(key) and mask
+        while (values[i] >= 0) {
+            if (keys[i] == key) {
+                values[i] = value
+                return
+            }
+            i = (i + 1) and mask
+        }
+        keys[i] = key
+        values[i] = value
+        used++
+    }
+
+    private fun rehash() {
+        val oldKeys = keys
+        val oldValues = values
+        keys = LongArray(oldKeys.size * 2)
+        values = IntArray(oldKeys.size * 2) { -1 }
+        used = 0
+        for (i in oldKeys.indices) if (oldValues[i] >= 0) put(oldKeys[i], oldValues[i])
+    }
+
+    private fun mix(key: Long): Int {
+        var h = key * -0x61c8864680b583ebL
+        h = h xor (h ushr 32)
+        return h.toInt() xor (h.toInt() ushr 16)
     }
 }
 

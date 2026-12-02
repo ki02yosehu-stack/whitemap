@@ -13,6 +13,8 @@ data class ImportResult(
     val skipped: Int,
     /** 読みこんだ最初の地点（地図の基準点が未設定のときに使う）。 */
     val firstPoint: Pair<Double, Double>?,
+    /** 足した日記のメモの数（その日にもうメモがあれば、いまあるほうを残す）。 */
+    val notes: Int = 0,
 )
 
 /**
@@ -66,6 +68,12 @@ class GpxImporter(private val database: AppDatabase) {
                 if (firstPoint == null) firstPoint = w.lat to w.lon
                 landmarks++
             }
-            ImportResult(trips, landmarks, skipped, firstPoint)
+            var notes = 0
+            for (n in data.notes) {
+                if (dao.note(n.date) != null) continue
+                dao.putNote(DiaryNoteEntity(n.date, n.text, now))
+                notes++
+            }
+            ImportResult(trips, landmarks, skipped, firstPoint, notes)
         }
 }

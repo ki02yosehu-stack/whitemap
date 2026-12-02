@@ -3,6 +3,7 @@ package com.whitemap.app.data
 import androidx.room.Dao
 import androidx.room.Delete
 import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Update
@@ -33,8 +34,9 @@ interface MapDao {
     @Query("SELECT COUNT(*) FROM points WHERE time BETWEEN :fromTime AND :toTime AND lat = :lat AND lon = :lon")
     suspend fun countPointsNear(fromTime: Long, toTime: Long, lat: Double, lon: Double): Int
 
-    @Query("SELECT * FROM points ORDER BY trackId, time, id")
-    fun observePoints(): Flow<List<PointEntity>>
+    /** 点が増えたり消えたりするたびに流れる（中身は軽い値。全部の点を読み直すかどうかは受け取る側で決める）。 */
+    @Query("SELECT MAX(id) FROM points")
+    fun observePointsChanged(): Flow<Long?>
 
     @Query("SELECT * FROM points ORDER BY trackId, time, id")
     suspend fun allPoints(): List<PointEntity>
@@ -61,6 +63,22 @@ interface MapDao {
     @Delete
     suspend fun deleteLandmark(landmark: LandmarkEntity)
 
+    // --- diary notes ---
+    @Query("SELECT * FROM diary_notes")
+    fun observeNotes(): Flow<List<DiaryNoteEntity>>
+
+    @Query("SELECT * FROM diary_notes ORDER BY date")
+    suspend fun allNotes(): List<DiaryNoteEntity>
+
+    @Query("SELECT * FROM diary_notes WHERE date = :date")
+    suspend fun note(date: String): DiaryNoteEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun putNote(note: DiaryNoteEntity)
+
+    @Query("DELETE FROM diary_notes WHERE date = :date")
+    suspend fun deleteNote(date: String)
+
     // --- reset ---
     @Query("DELETE FROM points")
     suspend fun deleteAllPoints()
@@ -71,10 +89,14 @@ interface MapDao {
     @Query("DELETE FROM landmarks")
     suspend fun deleteAllLandmarks()
 
+    @Query("DELETE FROM diary_notes")
+    suspend fun deleteAllNotes()
+
     @Transaction
     suspend fun clearAll() {
         deleteAllPoints()
         deleteAllTracks()
         deleteAllLandmarks()
+        deleteAllNotes()
     }
 }

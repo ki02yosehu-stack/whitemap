@@ -32,3 +32,14 @@ data class LandmarkEntity(
     val name: String,
     val createdAt: Long,
 )
+
+/**
+ * 日記の一言メモ。1 日に 1 つ。
+ * @property date その日の日付（"2026-12-01" の形）。端末のタイムゾーンでの日付。
+ */
+@Entity(tableName = "diary_notes")
+data class DiaryNoteEntity(
+    @PrimaryKey val date: String,
+    val text: String,
+    val updatedAt: Long,
+)

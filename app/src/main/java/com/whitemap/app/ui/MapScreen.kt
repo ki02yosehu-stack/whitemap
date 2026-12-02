@@ -53,7 +53,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -78,6 +78,7 @@ import com.whitemap.app.location.requestLocationUpdates
 import com.whitemap.app.util.TrackGeometry
 import com.whitemap.app.util.WorldPoint
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 
 private val locationPermissions = buildList {
     add(Manifest.permission.ACCESS_FINE_LOCATION)
@@ -100,6 +101,8 @@ fun MapScreen(vm: MapViewModel = viewModel()) {
     val location by vm.currentLocation.collectAsStateWithLifecycle()
     val diaryDays by vm.diaryDays.collectAsStateWithLifecycle()
     val dayView by vm.dayView.collectAsStateWithLifecycle()
+    val notes by vm.notes.collectAsStateWithLifecycle()
+    var editingNote by rememberSaveable { mutableStateOf<LocalDate?>(null) }
 
     val camera = remember {
         val saved = vm.savedCamera
@@ -232,83 +235,74 @@ fun MapScreen(vm: MapViewModel = viewModel()) {
         }
 
         Box(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp)) {
-            // 上：記録のまとめ（日記で日を見ているときは、その日のカード）とメニュー
-            val view = dayView
-            if (view != null) {
-                val index = diaryDays.indexOfFirst { it.date == view.day.date }
-                val older = diaryDays.getOrNull(index + 1)
-                val newer = if (index > 0) diaryDays[index - 1] else null
-                DayCard(
-                    day = view.day,
-                    onOlder = older?.let { { vm.openDay(it.date) } },
-                    onNewer = newer?.let { { vm.openDay(it.date) } },
-                    onClose = { vm.closeDay() },
-                    modifier = Modifier.align(Alignment.TopStart).fillMaxWidth(),
-                )
-            } else Row(
-                Modifier.align(Alignment.TopStart).fillMaxWidth(),
-                verticalAlignment = Alignment.Top,
-            ) {
-                StatsCard(
-                    meters = roads.totalMeters,
-                    trips = tripCount,
-                    landmarks = landmarks.size,
-                    recording = isRecording,
-                )
-                Spacer(Modifier.weight(1f))
-                Surface(shape = CircleShape, color = Color.White, shadowElevation = 2.dp) {
-                    IconButton(onClick = { showDiary = true }) {
-                        Icon(Icons.Outlined.AutoStories, contentDescription = "日記")
-                    }
-                }
-                Spacer(Modifier.width(8.dp))
-                var menuOpen by remember { mutableStateOf(false) }
-                Box {
+            // 上：記録のまとめ（日記で日を見ているときは、その日のカード）とメニュー。その下に方位
+            Column(Modifier.align(Alignment.TopStart).fillMaxWidth()) {
+                val view = dayView
+                if (view != null) {
+                    val index = diaryDays.indexOfFirst { it.date == view.day.date }
+                    val older = diaryDays.getOrNull(index + 1)
+                    val newer = if (index > 0) diaryDays[index - 1] else null
+                    DayCard(
+                        day = view.day,
+                        note = notes[view.day.date],
+                        onEditNote = { editingNote = view.day.date },
+                        onOlder = older?.let { { vm.openDay(it.date) } },
+                        onNewer = newer?.let { { vm.openDay(it.date) } },
+                        onClose = { vm.closeDay() },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    StatsCard(
+                        meters = roads.totalMeters,
+                        trips = tripCount,
+                        landmarks = landmarks.size,
+                        recording = isRecording,
+                    )
+                    Spacer(Modifier.weight(1f))
                     Surface(shape = CircleShape, color = Color.White, shadowElevation = 2.dp) {
-                        IconButton(onClick = { menuOpen = true }) {
-                            Icon(Icons.Filled.MoreVert, contentDescription = "メニュー")
+                        IconButton(onClick = { showDiary = true }) {
+                            Icon(Icons.Outlined.AutoStories, contentDescription = "日記")
                         }
                     }
-                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                        DropdownMenuItem(
-                            text = { Text("日記") },
-                            onClick = { menuOpen = false; showDiary = true },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("GPXで書き出す") },
-                            onClick = { menuOpen = false; exportLauncher.launch("whitemap.gpx") },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("GPXから読みこむ") },
-                            // GPX は端末によってファイルの種類がうまく判別されないので、すべてのファイルから選べるようにする
-                            onClick = { menuOpen = false; importLauncher.launch(arrayOf("*/*")) },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("地図をまっさらにする") },
-                            onClick = { menuOpen = false; confirmClear = true },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("使いかた") },
-                            onClick = { menuOpen = false; showAbout = true },
-                        )
+                    Spacer(Modifier.width(8.dp))
+                    var menuOpen by remember { mutableStateOf(false) }
+                    Box {
+                        Surface(shape = CircleShape, color = Color.White, shadowElevation = 2.dp) {
+                            IconButton(onClick = { menuOpen = true }) {
+                                Icon(Icons.Filled.MoreVert, contentDescription = "メニュー")
+                            }
+                        }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text("日記") },
+                                onClick = { menuOpen = false; showDiary = true },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("GPXで書き出す") },
+                                onClick = { menuOpen = false; exportLauncher.launch("whitemap.gpx") },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("GPXから読みこむ") },
+                                // GPX は端末によってファイルの種類がうまく判別されないので、すべてのファイルから選べるようにする
+                                onClick = { menuOpen = false; importLauncher.launch(arrayOf("*/*")) },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("地図をまっさらにする") },
+                                onClick = { menuOpen = false; confirmClear = true },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("使いかた") },
+                                onClick = { menuOpen = false; showAbout = true },
+                            )
+                        }
                     }
                 }
-            }
-
-            // 右上：地図を回したときだけ出る方位。押すと北が上に戻る
-            if (!camera.isNorthUp) {
-                SmallFloatingActionButton(
-                    onClick = { scope.launch { camera.animateNorthUp() } },
-                    modifier = Modifier.align(Alignment.TopEnd).padding(top = if (dayView != null) 76.dp else 60.dp),
-                    containerColor = Color.White,
-                    contentColor = MapColors.Ink,
-                ) {
-                    Icon(
-                        Icons.Filled.Navigation,
-                        contentDescription = "北を上にする",
-                        modifier = Modifier.rotate(camera.rotation),
-                    )
-                }
+                Spacer(Modifier.height(10.dp))
+                // 地図を回したときだけ出る方位。押すと北が上に戻る
+                CompassButton(camera, Modifier.align(Alignment.End))
             }
 
             // 左下：縮尺
@@ -363,6 +357,7 @@ fun MapScreen(vm: MapViewModel = viewModel()) {
         if (showDiary) {
             DiaryList(
                 days = diaryDays,
+                notes = notes,
                 onOpen = { date ->
                     vm.openDay(date)
                     showDiary = false
@@ -392,11 +387,20 @@ fun MapScreen(vm: MapViewModel = viewModel()) {
             onDismiss = { editing = null },
         )
     }
+    editingNote?.let { date ->
+        NoteDialog(
+            date = date,
+            initial = notes[date].orEmpty(),
+            onSave = { text -> vm.setNote(date, text); editingNote = null },
+            onDismiss = { editingNote = null },
+            maxLength = NOTE_MAX_LENGTH,
+        )
+    }
     if (confirmClear) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
             title = { Text("地図をまっさらにしますか？") },
-            text = { Text("記録したすべての道と目印が消えます。元に戻せません。") },
+            text = { Text("記録したすべての道と目印、日記のメモが消えます。元に戻せません。") },
             confirmButton = {
                 TextButton(onClick = { vm.clearAll(); confirmClear = false }) { Text("消す") }
             },
@@ -417,7 +421,7 @@ fun MapScreen(vm: MapViewModel = viewModel()) {
                         "・同じところを何度も通ると、その道はだんだん濃くなります。\n" +
                         "・地図を長押しすると、そこに目印を書きこめます。目印をタップすると名前の変更・削除ができます。\n" +
                         "・2本指で拡大・縮小、2本指をひねると回転、ダブルタップで拡大。回したときは右上の矢印で北が上に戻ります。\n" +
-                        "・右上の本のボタンで日記を開くと、日ごとに歩いた道を見返せます。\n" +
+                        "・右上の本のボタンで日記を開くと、日ごとに歩いた道を見返せます。その日のカードの下を押すと、一言メモを残せます。\n" +
                         "・記録は端末の中だけに保存されます。メニューの「GPXで書き出す」で控えを取り、「GPXから読みこむ」で戻せます（機種変更や入れ直しのときに）。\n\n" +
                         "バージョン $versionName"
                 )
@@ -450,6 +454,28 @@ private fun StatsCard(meters: Double, trips: Int, landmarks: Int, recording: Boo
                 color = MapColors.InkSoft,
             )
         }
+    }
+}
+
+/**
+ * 地図を回したときだけ出る方位。押すと北が上に戻る。
+ * 回転の角度は毎フレーム変わるので、読むのはこの中だけにする（画面全体を作り直さないように）。
+ */
+@Composable
+private fun CompassButton(camera: MapCamera, modifier: Modifier = Modifier) {
+    if (camera.isNorthUp) return
+    val scope = rememberCoroutineScope()
+    SmallFloatingActionButton(
+        onClick = { scope.launch { camera.animateNorthUp() } },
+        modifier = modifier,
+        containerColor = Color.White,
+        contentColor = MapColors.Ink,
+    ) {
+        Icon(
+            Icons.Filled.Navigation,
+            contentDescription = "北を上にする",
+            modifier = Modifier.graphicsLayer { rotationZ = camera.rotation },
+        )
     }
 }
 

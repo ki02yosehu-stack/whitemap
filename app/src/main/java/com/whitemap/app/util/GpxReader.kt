@@ -7,11 +7,19 @@ import java.time.OffsetDateTime
 import javax.xml.parsers.SAXParserFactory
 
 /** GPX ファイルから読み取った内容。 */
-data class GpxData(val tracks: List<List<GpxPoint>>, val waypoints: List<GpxWaypoint>)
+data class GpxData(
+    val tracks: List<List<GpxPoint>>,
+    val waypoints: List<GpxWaypoint>,
+    /** このアプリが書き出した日記のメモ。 */
+    val notes: List<GpxNote> = emptyList(),
+)
 
 data class GpxPoint(val lat: Double, val lon: Double, val time: Long?)
 
 data class GpxWaypoint(val lat: Double, val lon: Double, val name: String, val time: Long?)
+
+/** 日記のメモ。date は "2026-12-01" の形。 */
+data class GpxNote(val date: String, val text: String)
 
 /**
  * GPX 1.1 を読む。このアプリが書き出したファイルのほか、他のアプリの GPX（trk / wpt）も読める。
@@ -19,14 +27,14 @@ data class GpxWaypoint(val lat: Double, val lon: Double, val name: String, val t
  */
 object GpxReader {
     fun read(input: InputStream): GpxData {
-        val factory = SAXParserFactory.newInstance()
+        val factory = SAXParserFactory.newInstance().apply { isNamespaceAware = true }
         // 外部ファイルを読みに行くような XML は受け付けない（対応していないパーサーでは無視）
         runCatching { factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
         runCatching { factory.setFeature("http://xml.org/sax/features/external-general-entities", false) }
         runCatching { factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
         val handler = Handler()
         factory.newSAXParser().parse(input, handler)
-        return GpxData(handler.tracks, handler.waypoints)
+        return GpxData(handler.tracks, handler.waypoints, handler.notes)
     }
 
     fun parseTime(text: String): Long? =
@@ -35,6 +43,8 @@ object GpxReader {
     private class Handler : DefaultHandler() {
         val tracks = ArrayList<List<GpxPoint>>()
         val waypoints = ArrayList<GpxWaypoint>()
+        val notes = ArrayList<GpxNote>()
+        private var noteDate: String? = null
 
         private var track: ArrayList<GpxPoint>? = null
         private var inPoint = false
@@ -61,6 +71,8 @@ object GpxReader {
                     inWaypoint = true
                     readPosition(attrs)
                 }
+                // ほかのアプリが同じ名前の拡張を使っていても、このアプリのメモだけを読む
+                "note" -> if (uri == GpxWriter.NAMESPACE) noteDate = attrs.getValue("date")?.trim()
             }
         }
 
@@ -93,6 +105,14 @@ object GpxReader {
                 "trk" -> {
                     track?.takeIf { it.isNotEmpty() }?.let { tracks.add(it) }
                     track = null
+                }
+                "note" -> {
+                    val date = noteDate
+                    val body = text.toString().trim()
+                    if (date != null && body.isNotEmpty() &&
+                        runCatching { java.time.LocalDate.parse(date) }.isSuccess
+                    ) notes.add(GpxNote(date, body))
+                    noteDate = null
                 }
             }
             text.setLength(0)

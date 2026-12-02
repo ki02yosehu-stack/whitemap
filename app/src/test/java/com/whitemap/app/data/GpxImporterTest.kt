@@ -62,11 +62,13 @@ class GpxImporterTest {
         }
         dao.insertLandmark(LandmarkEntity(lat = lat0 + 0.001, lon = lon0, name = "パン屋", createdAt = clock))
         dao.insertLandmark(LandmarkEntity(lat = lat0, lon = lon0 + 0.001, name = "川沿いのベンチ", createdAt = clock))
+        dao.putNote(DiaryNoteEntity("2023-11-15", "はじめての散歩 <晴れ> & 風が強い", clock))
+        dao.putNote(DiaryNoteEntity("2023-11-17", "電車で \"となり町\" へ", clock))
     }
 
     private suspend fun export(): String {
         val out = StringWriter()
-        GpxWriter.write(out, dao.allPoints(), dao.allLandmarks())
+        GpxWriter.write(out, dao.allPoints(), dao.allLandmarks(), dao.allNotes())
         return out.toString()
     }
 
@@ -75,7 +77,8 @@ class GpxImporterTest {
         val net = TrackGeometry.build(dao.allPoints(), proj)
         return "strokes=" + net.strokes.map { "level${it.level}x${it.coords.size}" } +
             " meters=%.1f".format(net.totalMeters) +
-            " landmarks=" + dao.allLandmarks().map { Triple(it.lat, it.lon, it.name) }
+            " landmarks=" + dao.allLandmarks().map { Triple(it.lat, it.lon, it.name) } +
+            " notes=" + dao.allNotes().map { it.date to it.text }
     }
 
     @Test
@@ -93,6 +96,8 @@ class GpxImporterTest {
         assertEquals(2, result.landmarks)
         assertEquals(0, result.skipped)
         assertEquals(lat0 to lon0, result.firstPoint)
+        assertEquals(2, result.notes)
+        assertTrue(before, before.contains("はじめての散歩 <晴れ> & 風が強い"))
         assertEquals(before, mapSummary())
     }
 
@@ -108,6 +113,7 @@ class GpxImporterTest {
         assertEquals(0, again.trips)
         assertEquals(0, again.landmarks)
         assertEquals(6, again.skipped)
+        assertEquals(0, again.notes)
         assertEquals(once, mapSummary())
     }
 

@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.whitemap.app.WhiteMapApp
+import com.whitemap.app.data.DiaryNoteEntity
 import com.whitemap.app.data.GpxImporter
 import com.whitemap.app.data.ImportResult
 import com.whitemap.app.data.LandmarkEntity
@@ -19,17 +20,20 @@ import com.whitemap.app.util.RoadNetwork
 import com.whitemap.app.util.TrackGeometry
 import com.whitemap.app.util.WorldPoint
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
@@ -44,13 +48,25 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     /** 地図の座標系。最初の位置が分かるまでは null（何も描けない）。 */
     val projection: StateFlow<LocalProjection?> = _projection.asStateFlow()
 
-    /** 記録したすべての点（道・日記の両方で使うので 1 回だけ読む）。 */
-    private val points = dao.observePoints()
+    /**
+     * 記録したすべての点（道・日記の両方で使うので 1 回だけ読む）。
+     *
+     * 記録中は数秒ごとに点が増えるが、そのたびに地図全体を組み立て直すと重くなるので、
+     * 記録中は [RECORDING_REFRESH_MS] に 1 回までにまとめる。待っている間に増えた点は、
+     * 待ち終わったときに 1 回でまとめて読みこむ。
+     */
+    private val points = dao.observePointsChanged()
+        .conflate()
+        .transform {
+            emit(dao.allPoints())
+            delay(if (TrackingService.isRecording.value) RECORDING_REFRESH_MS else IDLE_REFRESH_MS)
+        }
         .shareIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), replay = 1)
 
     val roads: StateFlow<RoadNetwork> =
         combine(points, _projection.filterNotNull()) { points, proj ->
-            TrackGeometry.build(points, proj)
+            // 描画用の区画分けもここ（裏のスレッド）で済ませておく
+            TrackGeometry.build(points, proj).also { it.layers }
         }
             .flowOn(Dispatchers.Default)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RoadNetwork.EMPTY)
@@ -76,7 +92,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             DayView(
                 day = day,
                 highlight = DayHighlight(
-                    roads = TrackGeometry.build(dayPoints, proj),
+                    roads = TrackGeometry.build(dayPoints, proj).also { it.layers },
                     start = first?.let { WorldPoint(proj.x(it.lon), proj.y(it.lat)) },
                     end = last?.let { WorldPoint(proj.x(it.lon), proj.y(it.lat)) },
                 ),
@@ -86,6 +102,21 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         }
             .flowOn(Dispatchers.Default)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    /** 日記の一言メモ（日付 → メモ）。 */
+    val notes: StateFlow<Map<LocalDate, String>> =
+        dao.observeNotes()
+            .map { list -> list.associate { LocalDate.parse(it.date) to it.text } }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
+    /** メモを書く。空にすると消す。 */
+    fun setNote(date: LocalDate, text: String) {
+        val clean = text.replace('\n', ' ').trim().take(NOTE_MAX_LENGTH)
+        viewModelScope.launch {
+            if (clean.isEmpty()) dao.deleteNote(date.toString())
+            else dao.putNote(DiaryNoteEntity(date.toString(), clean, System.currentTimeMillis()))
+        }
+    }
 
     fun openDay(date: LocalDate) {
         selectedDate.value = date
@@ -154,8 +185,9 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         runCatching {
             val points = dao.allPoints()
             val landmarks = dao.allLandmarks()
+            val notes = dao.allNotes()
             app.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { w ->
-                GpxWriter.write(w, points, landmarks)
+                GpxWriter.write(w, points, landmarks, notes)
             } ?: error("cannot open $uri")
         }.isSuccess
     }
@@ -171,6 +203,15 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         }.getOrNull()
     }
 }
+
+/** 一言メモの長さの上限（文字）。 */
+const val NOTE_MAX_LENGTH = 80
+
+/** 記録中に地図を組み立て直す間隔の下限（ミリ秒）。 */
+private const val RECORDING_REFRESH_MS = 5_000L
+
+/** 記録していないとき（GPX の読みこみや目印の追加など）。続けて変わったときにまとめる程度。 */
+private const val IDLE_REFRESH_MS = 300L
 
 /** 日記で見ている 1 日。minX〜maxY はその日に通った範囲（ローカル座標）。 */
 class DayView(

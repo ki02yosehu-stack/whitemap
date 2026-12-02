@@ -28,9 +28,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.toSize
 import com.whitemap.app.data.LandmarkEntity
 import com.whitemap.app.util.LocalProjection
+import com.whitemap.app.util.RoadLayers
 import com.whitemap.app.util.RoadNetwork
 import com.whitemap.app.util.TrackGeometry
-import com.whitemap.app.util.RoadStroke
 import com.whitemap.app.util.WorldPoint
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -70,15 +70,50 @@ object RoadStyle {
 /** 日記で選んだ 1 日の道と、その日の出発・到着地点。 */
 class DayHighlight(val roads: RoadNetwork, val start: WorldPoint?, val end: WorldPoint?)
 
-private fun pathOf(strokes: List<RoadStroke>): Path = Path().apply {
-    for (stroke in strokes) {
-        val c = stroke.coords
-        moveTo(c[0], c[1])
-        var i = 2
-        while (i < c.size) {
-            lineTo(c[i], c[i + 1])
-            i += 2
+/**
+ * 区画ごとの Path を、はじめて画面に入ったときに作って取っておく。
+ * 道全体を一度に Path にすると、記録が増えるたびに画面が固まるため。
+ */
+private class PathCache(val layers: RoadLayers) {
+    private val paths = java.util.IdentityHashMap<RoadLayers.Bucket, Path>()
+
+    fun pathOf(bucket: RoadLayers.Bucket): Path = paths.getOrPut(bucket) {
+        Path().apply {
+            for (c in bucket.lines) {
+                moveTo(c[0], c[1])
+                var i = 2
+                while (i < c.size) {
+                    lineTo(c[i], c[i + 1])
+                    i += 2
+                }
+            }
         }
+    }
+}
+
+/** 画面に見えている範囲（ローカル座標、m）。回転していても全体が入る長方形。 */
+private class WorldRect(val minX: Double, val minY: Double, val maxX: Double, val maxY: Double)
+
+private fun visibleWorld(camera: MapCamera, screen: Size, marginPx: Float): WorldRect {
+    val corners = listOf(
+        Offset(-marginPx, -marginPx), Offset(screen.width + marginPx, -marginPx),
+        Offset(-marginPx, screen.height + marginPx), Offset(screen.width + marginPx, screen.height + marginPx),
+    ).map { camera.screenToWorld(it, screen) }
+    return WorldRect(corners.minOf { it.x }, corners.minOf { it.y }, corners.maxOf { it.x }, corners.maxOf { it.y })
+}
+
+/** 見えている区画の線だけを、いまの縮尺に合った細かさで描く。 */
+private inline fun DrawScope.drawRoads(
+    cache: PathCache,
+    scale: Float,
+    view: WorldRect,
+    styleOf: (level: Int) -> Pair<Color, Stroke>,
+) {
+    val lod = cache.layers.lodFor(scale)
+    for (bucket in lod.buckets) {
+        if (!bucket.intersects(view.minX, view.minY, view.maxX, view.maxY)) continue
+        val (color, stroke) = styleOf(bucket.level)
+        drawPath(cache.pathOf(bucket), color, style = stroke)
     }
 }
 
@@ -95,15 +130,9 @@ fun WhiteMapCanvas(
     onLandmarkTap: (LandmarkEntity) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    // 濃さごとに 1 本の Path にまとめる（薄い順に並ぶ）
-    val roadPaths = remember(roads) {
-        roads.strokes
-            .groupBy { RoadStyle.index(it.level) }
-            .toSortedMap()
-            .map { (styleIndex, strokes) -> styleIndex to pathOf(strokes) }
-    }
-    val allRoadsPath = remember(roads) { pathOf(roads.strokes) }
-    val dayPath = remember(highlight) { highlight?.let { pathOf(it.roads.strokes) } }
+    // 道の Path は、画面に入った区画の分だけ必要になったときに作る
+    val roadCache = remember(roads) { PathCache(roads.layers) }
+    val dayCache = remember(highlight) { highlight?.let { PathCache(it.roads.layers) } }
     val textMeasurer = rememberTextMeasurer()
     val labelStyle = remember {
         TextStyle(color = MapColors.Ink, fontSize = 12.sp, fontWeight = FontWeight.Medium)
@@ -160,15 +189,18 @@ fun WhiteMapCanvas(
             val round = { widthDp: Float ->
                 Stroke(width = widthDp.dp.toPx() / s, cap = StrokeCap.Round, join = StrokeJoin.Round)
             }
-            if (dayPath == null) {
+            // 線の太さの分だけ広めに見る（画面の端で線が途切れないように）
+            val view = visibleWorld(camera, size, marginPx = 8.dp.toPx())
+            if (dayCache == null) {
                 // 黒の単線。何度も通ったところほど濃く
-                for ((styleIndex, path) in roadPaths) {
-                    drawPath(path, RoadStyle.colors[styleIndex], style = round(RoadStyle.widthsDp[styleIndex]))
-                }
+                val styles = RoadStyle.colors.indices.map { RoadStyle.colors[it] to round(RoadStyle.widthsDp[it]) }
+                drawRoads(roadCache, s, view) { level -> styles[RoadStyle.index(level)] }
             } else {
                 // 日記：これまでの地図は薄く残し、その日の道だけをはっきり
-                drawPath(allRoadsPath, RoadStyle.fadedColor, style = round(RoadStyle.FADED_WIDTH_DP))
-                drawPath(dayPath, RoadStyle.dayColor, style = round(RoadStyle.DAY_WIDTH_DP))
+                val faded = RoadStyle.fadedColor to round(RoadStyle.FADED_WIDTH_DP)
+                val day = RoadStyle.dayColor to round(RoadStyle.DAY_WIDTH_DP)
+                drawRoads(roadCache, s, view) { faded }
+                drawRoads(dayCache, s, view) { day }
             }
         }
 

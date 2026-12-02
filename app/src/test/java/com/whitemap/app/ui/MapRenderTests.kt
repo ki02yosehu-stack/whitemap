@@ -10,8 +10,10 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ApplicationProvider
 import com.whitemap.app.WhiteMapApp
+import com.whitemap.app.data.DiaryNoteEntity
 import com.whitemap.app.data.LandmarkEntity
 import com.whitemap.app.data.PointEntity
 import com.whitemap.app.data.SavedCamera
@@ -98,6 +100,7 @@ abstract class MapRenderTestBase {
                 }
             }
             dao.insertLandmark(LandmarkEntity(lat = lat0 - 40 * dLat, lon = lon0 + 20 * dLon, name = "パン屋", createdAt = 1))
+            dao.putNote(DiaryNoteEntity(today.minusDays(1).toString(), "川沿いの銀杏が黄色かった", 1))
         }
     }
 
@@ -217,6 +220,7 @@ class DiaryListRenderTest : MapRenderTestBase() {
         compose.onNodeWithText("今日", substring = true).assertExists()
         compose.onNodeWithText("昨日", substring = true).assertExists()
         assertEquals(3, compose.onAllNodesWithText("旅 2 回").fetchSemanticsNodes().size)
+        compose.onNodeWithText("川沿いの銀杏が黄色かった").assertExists()
         save("diary-list")
     }
 }
@@ -235,6 +239,7 @@ class DiaryDayRenderTest : MapRenderTestBase() {
         compose.waitForIdle()
         compose.mainClock.advanceTimeBy(1_000)
         compose.onNodeWithContentDescription("日記をとじる").assertExists()
+        compose.onNodeWithText("川沿いの銀杏が黄色かった").assertExists()
         val bmp = save("diary-day")
         // その日の道（黒）と、ほかの日の道（薄いグレー）の両方がある
         val black = countGray(bmp, 0..0x08)
@@ -272,5 +277,59 @@ class RotatedMapRenderTest : MapRenderTestBase() {
         compose.mainClock.advanceTimeBy(1_000)
         compose.onNodeWithContentDescription("北を上にする").assertDoesNotExist()
         save("rotated-reset")
+    }
+}
+
+/**
+ * 日記の 1 日に、一言メモを書く。
+ * （書きこむダイアログは Robolectric の中では入力欄つきのダイアログが落ち着かず試せないので、保存する処理を直接呼ぶ）
+ */
+class DiaryNoteRenderTest : MapRenderTestBase() {
+    @Test
+    fun writesNoteForADay() {
+        grant()
+        seedThreeDays()
+        compose.setContent { MapScreen() }
+        waitForRoads()
+        compose.onNodeWithContentDescription("日記").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("今日", substring = true).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("一言メモを書く").assertExists()
+
+        val vm = ViewModelProvider(compose.activity)[MapViewModel::class.java]
+        val today = LocalDate.now()
+        // 改行は空白に、前後の空白は取る
+        vm.setNote(today, "  はじめて北の坂を\nのぼった ")
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText("はじめて北の坂を のぼった").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.mainClock.advanceTimeBy(1_000)
+        save("note-day")
+        assertEquals("はじめて北の坂を のぼった", runBlocking { app.database.mapDao().note(today.toString()) }?.text)
+        compose.onNodeWithContentDescription("メモを書きなおす").assertExists()
+
+        // 空にすると消える
+        vm.setNote(today, "   ")
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText("一言メモを書く").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals(null, runBlocking { app.database.mapDao().note(today.toString()) })
+    }
+}
+
+/** 大きく縮小したとき（点を省いた粗い線で描く）でも、道が描かれる。 */
+class ZoomedOutRenderTest : MapRenderTestBase() {
+    @Test
+    fun rendersRoadsWhenZoomedOut() {
+        grant()
+        seedThreeDays()
+        app.prefs.setCamera(SavedCamera(x = 0.0, y = 0.0, scale = 0.4f, follow = false))
+        compose.setContent { MapScreen() }
+        waitForRoads()
+        compose.mainClock.advanceTimeBy(500)
+        val bmp = save("zoomed-out")
+        val dark = countGray(bmp, 0..0x60)
+        assertTrue("roads should be visible when zoomed out (px=$dark)", dark > 40)
     }
 }

@@ -76,4 +76,22 @@ class GpxReaderTest {
         val other = read("<html><body>hello</body></html>")
         assertTrue(other.tracks.isEmpty() && other.waypoints.isEmpty())
     }
+
+    @Test
+    fun readsDiaryNotesAndIgnoresOtherExtensions() {
+        val data = read(
+            """<gpx xmlns="http://www.topografix.com/GPX/1/1" xmlns:other="urn:other">
+              <trk><extensions><other:note date="2026-01-01">ほかのアプリの拡張</other:note></extensions>
+                <trkseg><trkpt lat="35.0" lon="139.0"/></trkseg></trk>
+              <extensions>
+                <wm:note xmlns:wm="urn:whitemap:gpx:1" date="2026-12-01">銀杏 &amp; 焼き芋</wm:note>
+                <wm:note xmlns:wm="urn:whitemap:gpx:1" date="not-a-date">壊れた日付</wm:note>
+                <wm:note xmlns:wm="urn:whitemap:gpx:1" date="2026-12-02">   </wm:note>
+              </extensions>
+            </gpx>"""
+        )
+        assertEquals(1, data.tracks.size)
+        // このアプリのメモだけを読む。空のメモ・壊れた日付は捨てる
+        assertEquals(listOf(GpxNote("2026-12-01", "銀杏 & 焼き芋")), data.notes)
+    }
 }
