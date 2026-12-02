@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -125,6 +126,20 @@ abstract class MapRenderTestBase {
         }
     }
 
+    /** その文字が出るまで待つ。日記の日の切り替えなどは別スレッドで計算するので、waitForIdle だけでは待ちきれない。 */
+    protected fun waitForText(text: String, substring: Boolean = false) {
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithText(text, substring = substring).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    /** そのボタンが出るまで待つ。 */
+    protected fun waitForDescription(description: String) {
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithContentDescription(description).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
     protected fun save(name: String): Bitmap {
         compose.waitForIdle()
         val view = compose.activity.window.decorView
@@ -236,10 +251,9 @@ class DiaryDayRenderTest : MapRenderTestBase() {
         compose.onNodeWithContentDescription("日記").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("昨日", substring = true).performClick()
-        compose.waitForIdle()
+        waitForDescription("日記をとじる")
+        waitForText("川沿いの銀杏が黄色かった")
         compose.mainClock.advanceTimeBy(1_000)
-        compose.onNodeWithContentDescription("日記をとじる").assertExists()
-        compose.onNodeWithText("川沿いの銀杏が黄色かった").assertExists()
         val bmp = save("diary-day")
         // その日の道（黒）と、ほかの日の道（薄いグレー）の両方がある
         val black = countGray(bmp, 0..0x08)
@@ -249,13 +263,12 @@ class DiaryDayRenderTest : MapRenderTestBase() {
 
         // 前の日へ
         compose.onNodeWithContentDescription("前の日").performClick()
-        compose.waitForIdle()
+        waitForText("一言メモを書く")
         compose.mainClock.advanceTimeBy(1_000)
         save("diary-day-older")
         // とじると、ふだんの地図に戻る
         compose.onNodeWithContentDescription("日記をとじる").performClick()
-        compose.waitForIdle()
-        compose.onNodeWithText("旅 6 回", substring = true).assertExists()
+        waitForText("旅 6 回", substring = true)
     }
 }
 
@@ -294,8 +307,7 @@ class DiaryNoteRenderTest : MapRenderTestBase() {
         compose.onNodeWithContentDescription("日記").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("今日", substring = true).performClick()
-        compose.waitForIdle()
-        compose.onNodeWithText("一言メモを書く").assertExists()
+        waitForText("一言メモを書く")
 
         val vm = ViewModelProvider(compose.activity)[MapViewModel::class.java]
         val today = LocalDate.now()
