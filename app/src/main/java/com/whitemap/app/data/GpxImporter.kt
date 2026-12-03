@@ -18,17 +18,24 @@ data class ImportResult(
 )
 
 /**
- * GPX ファイルの道と目印を地図に足す。いまある記録は消さない。
- * 同じファイルを 2 回読みこんでも二重にならないよう、すでにある旅・目印は飛ばす
+ * GPX ファイルの道と目印を、[mapId] の地図に足す。いまある記録は消さない。
+ * 同じファイルを同じ地図に 2 回読みこんでも二重にならないよう、その地図にすでにある旅・目印は飛ばす
  * （二重になると、通った回数が増えて道が濃くなってしまう）。
  */
 class GpxImporter(private val database: AppDatabase) {
     private val dao = database.mapDao()
 
-    suspend fun import(input: InputStream, now: Long = System.currentTimeMillis()): ImportResult =
-        import(GpxReader.read(input), now)
+    suspend fun import(
+        input: InputStream,
+        mapId: Long = DEFAULT_MAP_ID,
+        now: Long = System.currentTimeMillis(),
+    ): ImportResult = import(GpxReader.read(input), mapId, now)
 
-    suspend fun import(data: GpxData, now: Long = System.currentTimeMillis()): ImportResult =
+    suspend fun import(
+        data: GpxData,
+        mapId: Long = DEFAULT_MAP_ID,
+        now: Long = System.currentTimeMillis(),
+    ): ImportResult =
         database.withTransaction {
             var trips = 0
             var landmarks = 0
@@ -41,14 +48,14 @@ class GpxImporter(private val database: AppDatabase) {
                 val firstTime = first.time
                 // 書き出すと時刻が秒単位に丸められるので、前後 1 秒の幅で探す
                 if (firstTime != null &&
-                    dao.countPointsNear(firstTime - 1_000, firstTime + 1_000, first.lat, first.lon) > 0
+                    dao.countPointsNear(mapId, firstTime - 1_000, firstTime + 1_000, first.lat, first.lon) > 0
                 ) {
                     skipped++
                     continue
                 }
                 // 時刻のない GPX（他のアプリで作った経路など）は 1 秒ごとに通ったことにする
                 val times = track.map { it.time ?: fallbackTime.also { fallbackTime += 1_000 } }
-                val trackId = dao.insertTrack(TrackEntity(startTime = times.first(), endTime = times.last()))
+                val trackId = dao.insertTrack(TrackEntity(startTime = times.first(), endTime = times.last(), mapId = mapId))
                 dao.insertPoints(
                     track.mapIndexed { i, p ->
                         PointEntity(trackId = trackId, lat = p.lat, lon = p.lon, time = times[i], accuracy = 0f)
@@ -60,11 +67,11 @@ class GpxImporter(private val database: AppDatabase) {
 
             for (w in data.waypoints) {
                 val name = w.name.ifBlank { "目印" }
-                if (dao.countLandmarksAt(w.lat, w.lon, name) > 0) {
+                if (dao.countLandmarksAt(mapId, w.lat, w.lon, name) > 0) {
                     skipped++
                     continue
                 }
-                dao.insertLandmark(LandmarkEntity(lat = w.lat, lon = w.lon, name = name, createdAt = w.time ?: now))
+                dao.insertLandmark(LandmarkEntity(lat = w.lat, lon = w.lon, name = name, createdAt = w.time ?: now, mapId = mapId))
                 if (firstPoint == null) firstPoint = w.lat to w.lon
                 landmarks++
             }

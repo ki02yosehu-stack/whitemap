@@ -1,10 +1,14 @@
 package com.whitemap.app.data
 
 import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * 地図の原点（ローカル座標系の基準点）とカメラ位置を保存する。
- * 原点は最初に位置を取得した場所で固定し、以後変えない。
+ * 原点は最初に位置を取得した場所で固定し、以後変えない（すべての地図で共通）。
+ * 選んでいる地図も覚えておき、次に開いたときもその地図にする。
  */
 class MapPrefs(context: Context) {
     private val prefs = context.getSharedPreferences("whitemap", Context.MODE_PRIVATE)
@@ -20,6 +24,16 @@ class MapPrefs(context: Context) {
             .putLong(KEY_ORIGIN_LAT, lat.toRawBits())
             .putLong(KEY_ORIGIN_LON, lon.toRawBits())
             .apply()
+    }
+
+    private val _selectedMapId = MutableStateFlow(prefs.getLong(KEY_MAP_ID, DEFAULT_MAP_ID))
+
+    /** いま選んでいる地図。記録もこの地図に入る（記録中に変えると、そこから先は新しい地図に入る）。 */
+    val selectedMapId: StateFlow<Long> = _selectedMapId.asStateFlow()
+
+    fun setSelectedMapId(id: Long) {
+        prefs.edit().putLong(KEY_MAP_ID, id).apply()
+        _selectedMapId.value = id
     }
 
     fun camera(): SavedCamera? {
@@ -51,6 +65,7 @@ class MapPrefs(context: Context) {
         const val KEY_CAM_SCALE = "cam_scale"
         const val KEY_CAM_FOLLOW = "cam_follow"
         const val KEY_CAM_ROTATION = "cam_rotation"
+        const val KEY_MAP_ID = "map_id"
     }
 }
 

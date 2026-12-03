@@ -11,6 +11,43 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface MapDao {
+    // --- maps ---
+    @Query("SELECT * FROM maps ORDER BY createdAt, id")
+    fun observeMaps(): Flow<List<MapEntity>>
+
+    @Query("SELECT * FROM maps ORDER BY createdAt, id")
+    suspend fun allMaps(): List<MapEntity>
+
+    @Insert
+    suspend fun insertMap(map: MapEntity): Long
+
+    @Update
+    suspend fun updateMap(map: MapEntity)
+
+    @Query("DELETE FROM maps WHERE id = :mapId")
+    suspend fun deleteMapRow(mapId: Long)
+
+    /** その地図の旅・地点・目印を消す（地図そのものは残す）。 */
+    @Transaction
+    suspend fun clearMap(mapId: Long) {
+        deletePointsOfMap(mapId)
+        deleteTracksOfMap(mapId)
+        deleteLandmarksOfMap(mapId)
+    }
+
+    /** 地図を、その旅・地点・目印ごと消す。 */
+    @Transaction
+    suspend fun deleteMap(mapId: Long) {
+        clearMap(mapId)
+        deleteMapRow(mapId)
+    }
+
+    @Query("SELECT COUNT(*) FROM tracks WHERE mapId = :mapId AND id IN (SELECT DISTINCT trackId FROM points)")
+    suspend fun tripCountOf(mapId: Long): Int
+
+    @Query("SELECT COUNT(*) FROM landmarks WHERE mapId = :mapId")
+    suspend fun landmarkCountOf(mapId: Long): Int
+
     // --- tracks ---
     @Insert
     suspend fun insertTrack(track: TrackEntity): Long
@@ -21,8 +58,8 @@ interface MapDao {
     @Query("SELECT * FROM tracks ORDER BY startTime")
     suspend fun allTracks(): List<TrackEntity>
 
-    @Query("SELECT COUNT(DISTINCT trackId) FROM points")
-    fun observeTripCount(): Flow<Int>
+    @Query("SELECT COUNT(*) FROM tracks WHERE mapId = :mapId AND id IN (SELECT DISTINCT trackId FROM points)")
+    fun observeTripCount(mapId: Long): Flow<Int>
 
     // --- points ---
     @Insert
@@ -31,8 +68,12 @@ interface MapDao {
     @Insert
     suspend fun insertPoints(points: List<PointEntity>)
 
-    @Query("SELECT COUNT(*) FROM points WHERE time BETWEEN :fromTime AND :toTime AND lat = :lat AND lon = :lon")
-    suspend fun countPointsNear(fromTime: Long, toTime: Long, lat: Double, lon: Double): Int
+    @Query(
+        "SELECT COUNT(*) FROM points JOIN tracks ON points.trackId = tracks.id " +
+            "WHERE tracks.mapId = :mapId AND points.time BETWEEN :fromTime AND :toTime " +
+            "AND points.lat = :lat AND points.lon = :lon"
+    )
+    suspend fun countPointsNear(mapId: Long, fromTime: Long, toTime: Long, lat: Double, lon: Double): Int
 
     /** 点が増えたり消えたりするたびに流れる（中身は軽い値。全部の点を読み直すかどうかは受け取る側で決める）。 */
     @Query("SELECT MAX(id) FROM points")
@@ -41,21 +82,40 @@ interface MapDao {
     @Query("SELECT * FROM points ORDER BY trackId, time, id")
     suspend fun allPoints(): List<PointEntity>
 
+    /** その地図の点（旅 → 時刻の順）。 */
+    @Query(
+        "SELECT points.* FROM points JOIN tracks ON points.trackId = tracks.id " +
+            "WHERE tracks.mapId = :mapId ORDER BY points.trackId, points.time, points.id"
+    )
+    suspend fun pointsOf(mapId: Long): List<PointEntity>
+
+    @Query("DELETE FROM points WHERE trackId IN (SELECT id FROM tracks WHERE mapId = :mapId)")
+    suspend fun deletePointsOfMap(mapId: Long)
+
+    @Query("DELETE FROM tracks WHERE mapId = :mapId")
+    suspend fun deleteTracksOfMap(mapId: Long)
+
     @Query("SELECT * FROM points ORDER BY id LIMIT 1")
     suspend fun firstPoint(): PointEntity?
 
     // --- landmarks ---
-    @Query("SELECT * FROM landmarks ORDER BY createdAt")
-    fun observeLandmarks(): Flow<List<LandmarkEntity>>
+    @Query("SELECT * FROM landmarks WHERE mapId = :mapId ORDER BY createdAt")
+    fun observeLandmarks(mapId: Long): Flow<List<LandmarkEntity>>
 
     @Query("SELECT * FROM landmarks ORDER BY createdAt")
     suspend fun allLandmarks(): List<LandmarkEntity>
 
+    @Query("SELECT * FROM landmarks WHERE mapId = :mapId ORDER BY createdAt")
+    suspend fun landmarksOf(mapId: Long): List<LandmarkEntity>
+
+    @Query("DELETE FROM landmarks WHERE mapId = :mapId")
+    suspend fun deleteLandmarksOfMap(mapId: Long)
+
     @Insert
     suspend fun insertLandmark(landmark: LandmarkEntity): Long
 
-    @Query("SELECT COUNT(*) FROM landmarks WHERE lat = :lat AND lon = :lon AND name = :name")
-    suspend fun countLandmarksAt(lat: Double, lon: Double, name: String): Int
+    @Query("SELECT COUNT(*) FROM landmarks WHERE mapId = :mapId AND lat = :lat AND lon = :lon AND name = :name")
+    suspend fun countLandmarksAt(mapId: Long, lat: Double, lon: Double, name: String): Int
 
     @Update
     suspend fun updateLandmark(landmark: LandmarkEntity)

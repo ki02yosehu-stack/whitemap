@@ -19,9 +19,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MyLocation
@@ -61,6 +63,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.toSize
@@ -70,6 +73,8 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.whitemap.app.data.LandmarkEntity
+import com.whitemap.app.data.MapEntity
+import com.whitemap.app.data.PenColors
 import com.whitemap.app.data.SavedCamera
 import com.whitemap.app.location.CurrentLocation
 import com.whitemap.app.location.TrackingService
@@ -103,6 +108,14 @@ fun MapScreen(vm: MapViewModel = viewModel()) {
     val dayView by vm.dayView.collectAsStateWithLifecycle()
     val notes by vm.notes.collectAsStateWithLifecycle()
     var editingNote by rememberSaveable { mutableStateOf<LocalDate?>(null) }
+    val maps by vm.maps.collectAsStateWithLifecycle()
+    val currentMap by vm.currentMap.collectAsStateWithLifecycle()
+    val penColor = currentMap?.color ?: PenColors.INK.argb
+    // 地図の一覧・編集
+    var showMapList by remember { mutableStateOf(false) }
+    var creatingMap by remember { mutableStateOf(false) }
+    var editingMap by remember { mutableStateOf<MapEntity?>(null) }
+    var deletingMap by remember { mutableStateOf<Triple<MapEntity, Int, Int>?>(null) }
 
     val camera = remember {
         val saved = vm.savedCamera
@@ -209,6 +222,7 @@ fun MapScreen(vm: MapViewModel = viewModel()) {
             projection = projection,
             currentLocation = location,
             highlight = dayView?.highlight,
+            penColor = penColor,
             onUserGesture = { follow = false },
             onLongPress = { if (projection != null) newLandmarkAt = it },
             onLandmarkTap = { editing = it },
@@ -256,10 +270,13 @@ fun MapScreen(vm: MapViewModel = viewModel()) {
                     verticalAlignment = Alignment.Top,
                 ) {
                     StatsCard(
+                        mapName = currentMap?.name.orEmpty(),
+                        penColor = penColor,
                         meters = roads.totalMeters,
                         trips = tripCount,
                         landmarks = landmarks.size,
                         recording = isRecording,
+                        onClick = { showMapList = true },
                     )
                     Spacer(Modifier.weight(1f))
                     Surface(shape = CircleShape, color = Color.White, shadowElevation = 2.dp) {
@@ -282,7 +299,10 @@ fun MapScreen(vm: MapViewModel = viewModel()) {
                             )
                             DropdownMenuItem(
                                 text = { Text("GPXで書き出す") },
-                                onClick = { menuOpen = false; exportLauncher.launch("whitemap.gpx") },
+                                onClick = {
+                                    menuOpen = false
+                                    exportLauncher.launch("whitemap-${currentMap?.name.orEmpty()}.gpx")
+                                },
                             )
                             DropdownMenuItem(
                                 text = { Text("GPXから読みこむ") },
@@ -290,7 +310,7 @@ fun MapScreen(vm: MapViewModel = viewModel()) {
                                 onClick = { menuOpen = false; importLauncher.launch(arrayOf("*/*")) },
                             )
                             DropdownMenuItem(
-                                text = { Text("地図をまっさらにする") },
+                                text = { Text("この地図をまっさらにする") },
                                 onClick = { menuOpen = false; confirmClear = true },
                             )
                             DropdownMenuItem(
@@ -396,13 +416,60 @@ fun MapScreen(vm: MapViewModel = viewModel()) {
             maxLength = NOTE_MAX_LENGTH,
         )
     }
+    if (showMapList) {
+        MapListDialog(
+            maps = maps,
+            selectedId = currentMap?.id,
+            onSelect = { vm.selectMap(it.id); showMapList = false },
+            onEdit = { editingMap = it },
+            onCreate = { creatingMap = true },
+            onDismiss = { showMapList = false },
+        )
+    }
+    if (creatingMap || editingMap != null) {
+        val target = editingMap
+        val close = { creatingMap = false; editingMap = null }
+        MapEditDialog(
+            map = target,
+            canDelete = maps.size > 1,
+            newColor = PenColors.all.firstOrNull { pen -> maps.none { it.color == pen.argb } }?.argb
+                ?: PenColors.all[1].argb,
+            onSave = { name, color ->
+                if (target == null) {
+                    vm.createMap(name, color)
+                    showMapList = false
+                } else {
+                    vm.updateMap(target, name, color)
+                }
+                close()
+            },
+            onDelete = {
+                if (target != null) scope.launch {
+                    val (trips, marks) = vm.countsOf(target)
+                    deletingMap = Triple(target, trips, marks)
+                }
+            },
+            onDismiss = close,
+        )
+    }
+    deletingMap?.let { (map, trips, marks) ->
+        DeleteMapDialog(
+            map = map, trips = trips, landmarks = marks,
+            onConfirm = {
+                vm.deleteMap(map)
+                deletingMap = null
+                editingMap = null
+            },
+            onDismiss = { deletingMap = null },
+        )
+    }
     if (confirmClear) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
-            title = { Text("地図をまっさらにしますか？") },
-            text = { Text("記録したすべての道と目印、日記のメモが消えます。元に戻せません。") },
+            title = { Text("「${currentMap?.name.orEmpty()}」をまっさらにしますか？") },
+            text = { Text("この地図に記録した道と目印がすべて消えます。ほかの地図と日記のメモは残ります。元に戻せません。") },
             confirmButton = {
-                TextButton(onClick = { vm.clearAll(); confirmClear = false }) { Text("消す") }
+                TextButton(onClick = { vm.clearCurrentMap(); confirmClear = false }) { Text("消す") }
             },
             dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("やめる") } },
         )
@@ -419,6 +486,7 @@ fun MapScreen(vm: MapViewModel = viewModel()) {
                     "この地図は、はじめは真っ白です。\n\n" +
                         "・「道をつくる」を押して出かけると、通ったところが道になります（画面を消していても記録します）。\n" +
                         "・同じところを何度も通ると、その道はだんだん濃くなります。\n" +
+                        "・左上のカードを押すと、地図を切りかえられます（いつもの地図、旅行、通勤など）。地図ごとにペンの色を選べ、記録はそのとき選んでいる地図に入ります。\n" +
                         "・地図を長押しすると、そこに目印を書きこめます。目印をタップすると名前の変更・削除ができます。\n" +
                         "・2本指で拡大・縮小、2本指をひねると回転、ダブルタップで拡大。回したときは右上の矢印で北が上に戻ります。\n" +
                         "・右上の本のボタンで日記を開くと、日ごとに歩いた道を見返せます。その日のカードの下を押すと、一言メモを残せます。\n" +
@@ -432,9 +500,40 @@ fun MapScreen(vm: MapViewModel = viewModel()) {
 }
 
 @Composable
-private fun StatsCard(meters: Double, trips: Int, landmarks: Int, recording: Boolean) {
-    Surface(shape = RoundedCornerShape(14.dp), color = Color.White.copy(alpha = 0.92f), shadowElevation = 2.dp) {
+private fun StatsCard(
+    mapName: String,
+    penColor: Int,
+    meters: Double,
+    trips: Int,
+    landmarks: Int,
+    recording: Boolean,
+    onClick: () -> Unit,
+) {
+    // 押すと地図の一覧が出る
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = Color.White.copy(alpha = 0.92f),
+        shadowElevation = 2.dp,
+    ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                PenDot(penColor)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    mapName,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MapColors.Ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 160.dp),
+                )
+                Icon(
+                    Icons.Filled.ArrowDropDown, contentDescription = null,
+                    tint = MapColors.InkSoft, modifier = Modifier.size(18.dp),
+                )
+            }
+            Spacer(Modifier.height(2.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (recording) {
                     Box(Modifier.size(8.dp).background(Color(0xFFE05050), CircleShape))

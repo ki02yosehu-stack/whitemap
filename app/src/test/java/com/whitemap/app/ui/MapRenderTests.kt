@@ -15,7 +15,10 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ApplicationProvider
 import com.whitemap.app.WhiteMapApp
 import com.whitemap.app.data.DiaryNoteEntity
+import com.whitemap.app.data.DEFAULT_MAP_ID
 import com.whitemap.app.data.LandmarkEntity
+import com.whitemap.app.data.MapEntity
+import com.whitemap.app.data.PenColors
 import com.whitemap.app.data.PointEntity
 import com.whitemap.app.data.SavedCamera
 import com.whitemap.app.data.TrackEntity
@@ -120,7 +123,7 @@ abstract class MapRenderTestBase {
 
     /** 地図に道が出るまで（合計距離が 0 m でなくなるまで）待つ。データの読みこみは別スレッドで進むため。 */
     protected fun waitForRoads() {
-        compose.waitUntil(10_000) {
+        waitReally {
             compose.onAllNodesWithText("旅", substring = true).fetchSemanticsNodes().isNotEmpty() &&
                 compose.onAllNodesWithText("0 m").fetchSemanticsNodes().isEmpty()
         }
@@ -128,23 +131,61 @@ abstract class MapRenderTestBase {
 
     /** その文字が出るまで待つ。日記の日の切り替えなどは別スレッドで計算するので、waitForIdle だけでは待ちきれない。 */
     protected fun waitForText(text: String, substring: Boolean = false) {
-        compose.waitUntil(10_000) {
+        waitReally {
             compose.onAllNodesWithText(text, substring = substring).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    /**
+     * ViewModel の値などが変わるまで、実際の時間で待つ。
+     * データベースの読み書きは別のスレッドで進むが、waitUntil は Robolectric の時計で測るので待ちきれないことがある。
+     */
+    protected fun waitReally(timeoutMs: Long = 10_000, condition: () -> Boolean) {
+        val end = System.currentTimeMillis() + timeoutMs
+        while (true) {
+            compose.waitForIdle()
+            if (condition()) return
+            check(System.currentTimeMillis() < end) { "condition not met in $timeoutMs ms" }
+            Thread.sleep(50)
         }
     }
 
     /** そのボタンが出るまで待つ。 */
     protected fun waitForDescription(description: String) {
-        compose.waitUntil(10_000) {
+        waitReally {
             compose.onAllNodesWithContentDescription(description).fetchSemanticsNodes().isNotEmpty()
         }
+    }
+
+    /** 画面の上に開いているダイアログの窓（開いた順）。 */
+    private fun dialogRoots(activityRoot: android.view.View): List<android.view.View> {
+        val global = Class.forName("android.view.WindowManagerGlobal")
+        val instance = global.getMethod("getInstance").invoke(null)
+        val field = global.getDeclaredField("mViews").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val views = (field.get(instance) as List<android.view.View>).toList()
+        return views.filter { it !== activityRoot && it.isShown && it.width > 0 }
     }
 
     protected fun save(name: String): Bitmap {
         compose.waitForIdle()
         val view = compose.activity.window.decorView
         val bmp = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
-        view.draw(Canvas(bmp))
+        val canvas = Canvas(bmp)
+        view.draw(canvas)
+        // ダイアログは別の窓なので、上に重ねて描く（画面を少し暗くしてから）
+        for (root in dialogRoots(view)) {
+            canvas.drawColor(0x52000000)
+            val at = IntArray(2).also { root.getLocationOnScreen(it) }
+            val origin = IntArray(2).also { view.getLocationOnScreen(it) }
+            canvas.save()
+            // Robolectric は窓を左上に置くので、実機と同じように真ん中に寄せる
+            val x = if (at[0] == origin[0]) (view.width - root.width) / 2 else at[0] - origin[0]
+            val y = if (at[1] == origin[1]) (view.height - root.height) / 2 else at[1] - origin[1]
+            canvas.translate(x.toFloat(), y.toFloat())
+            root.draw(canvas)
+            canvas.restore()
+        }
         val dir = File("build/outputs/render").apply { mkdirs() }
         File(dir, "$name.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
         return bmp
@@ -343,5 +384,161 @@ class ZoomedOutRenderTest : MapRenderTestBase() {
         val bmp = save("zoomed-out")
         val dark = countGray(bmp, 0..0x60)
         assertTrue("roads should be visible when zoomed out (px=$dark)", dark > 40)
+    }
+}
+
+/**
+ * 地図を用途別に分ける。いつもの地図（墨）と旅行（朱）を切りかえ、旅行の色を藍に変える。
+ * 名前を入れるダイアログは Robolectric の中では落ち着かないので、保存する処理は ViewModel を直接呼ぶ。
+ */
+class MapSwitchRenderTest : MapRenderTestBase() {
+    private val vermilion = PenColors.all.first { it.name == "朱" }.argb
+    private val indigo = PenColors.all.first { it.name == "藍" }.argb
+
+    /** 黒〜濃いグレーの画素（墨の道）の数。 */
+    private fun countDark(bmp: Bitmap) = countWhere(bmp) { r, g, b -> r == g && g == b && r <= 0x60 }
+
+    /** 赤みの強い画素（朱の道）の数。 */
+    private fun countReddish(bmp: Bitmap) = countWhere(bmp) { r, g, b -> r > g + 60 && r > b + 60 }
+
+    /** 青みの強い画素（藍の道）の数。 */
+    private fun countBluish(bmp: Bitmap) = countWhere(bmp) { r, g, b -> b > r + 40 && b > g + 20 && b < 0xE0 }
+
+    /** 上のカードと下のボタン（記録ボタンの赤い丸など）を除いた、地図の部分だけを数える。 */
+    private inline fun countWhere(bmp: Bitmap, test: (Int, Int, Int) -> Boolean): Int {
+        var n = 0
+        for (x in 0 until bmp.width step 2) for (y in (bmp.height * 0.15).toInt() until (bmp.height * 0.8).toInt() step 2) {
+            val c = bmp.getPixel(x, y)
+            if (test((c shr 16) and 0xFF, (c shr 8) and 0xFF, c and 0xFF)) n++
+        }
+        return n
+    }
+
+    private val dLat = 1 / 111_133.0
+    private val dLon = 1 / (111_319.0 * cos(Math.toRadians(lat0)))
+
+    /** 旅行の地図：大きな輪を 2 周（2 日）と、目印 1 つ。 */
+    private fun seedTripMap(): Long = runBlocking {
+        val dao = app.database.mapDao()
+        val trip = dao.insertMap(MapEntity(name = "旅行", color = vermilion, createdAt = 10))
+        val zone = ZoneId.systemDefault()
+        for (daysAgo in listOf(5L, 4L)) {
+            var t = LocalDate.now(zone).minusDays(daysAgo).atTime(10, 0).atZone(zone).toInstant().toEpochMilli()
+            val id = dao.insertTrack(TrackEntity(startTime = t, mapId = trip))
+            for (i in 0..90) {
+                val a = i / 90.0 * 2 * Math.PI
+                t += 4_000
+                dao.insertPoint(
+                    PointEntity(
+                        trackId = id, lat = lat0 + 150 * sin(a) * dLat, lon = lon0 + 150 * cos(a) * dLon,
+                        time = t, accuracy = 5f,
+                    )
+                )
+            }
+        }
+        dao.insertLandmark(LandmarkEntity(lat = lat0 + 150 * dLat, lon = lon0, name = "温泉", createdAt = 1, mapId = trip))
+        trip
+    }
+
+    @Test
+    fun switchesMapsAndPenColors() {
+        grant()
+        seedThreeDays()
+        val trip = seedTripMap()
+        app.prefs.setCamera(SavedCamera(x = 0.0, y = 0.0, scale = 3.0f, follow = false))
+        compose.setContent { MapScreen() }
+        waitForRoads()
+        waitForText("いつもの地図")
+        waitForText("旅 6 回 · 目印 1")
+        var bmp = save("maps-usual")
+        val usualDark = countDark(bmp)
+        assertTrue("いつもの地図は墨", usualDark > 300)
+        assertEquals(0, countReddish(bmp))
+
+        // 左上のカードを押すと地図の一覧
+        compose.onNodeWithText("いつもの地図").performClick()
+        waitForText("地図をえらぶ")
+        compose.onNodeWithText("新しい地図").assertExists()
+        save("maps-list")
+
+
+        // 旅行を選ぶと、旅行の道だけが朱で描かれ、統計も旅行の分になる
+        compose.onNodeWithText("旅行").performClick()
+        waitForText("旅 2 回 · 目印 1")
+        // 道は裏のスレッドで組み立てるので、旅行の道（半径 150 m の輪を 2 周、約 1.9 km）になるまで待つ
+        val vm = ViewModelProvider(compose.activity)[MapViewModel::class.java]
+        waitReally { vm.roads.value.totalMeters in 1_700.0..2_000.0 }
+        compose.mainClock.advanceTimeBy(500)
+        bmp = save("maps-trip-vermilion")
+        assertTrue("旅行は朱", countReddish(bmp) > 200)
+        // 黒っぽいのは目印の点と名前だけ
+        val tripDark = countDark(bmp)
+        assertTrue("いつもの地図の道は描かない ($tripDark / $usualDark)", tripDark < usualDark / 4)
+        compose.onNodeWithText("温泉").assertDoesNotExist() // 目印はキャンバスに描くので、文字の部品はない
+        assertEquals(trip, app.prefs.selectedMapId.value)
+
+        // 色を藍に変える：道の組み立て直しはせず、色だけ変わる
+        val roadsBefore = vm.roads.value
+        vm.updateMap(vm.currentMap.value!!, "旅行", indigo)
+        waitReally { vm.currentMap.value?.color == indigo }
+        compose.mainClock.advanceTimeBy(500)
+        bmp = save("maps-trip-indigo")
+        assertTrue("藍に変わった", countBluish(bmp) > 200)
+        assertEquals(0, countReddish(bmp))
+        assertTrue("道は作り直していない", roadsBefore === vm.roads.value)
+
+        // 目印は選んでいる地図に入る
+        vm.addLandmark(lat0, lon0, "駅")
+        waitReally { compose.onAllNodesWithText("旅 2 回 · 目印 2").fetchSemanticsNodes().isNotEmpty() }
+
+        // 日記も旅行の分だけ。その日の道はペンの色、ほかは薄いグレー
+        compose.onNodeWithContentDescription("日記").performClick()
+        waitForText("2 日分")
+        compose.onAllNodesWithText("旅 1 回").fetchSemanticsNodes().size.let { assertEquals(2, it) }
+        compose.onAllNodesWithText("旅 1 回")[0].performClick()
+        waitForDescription("日記をとじる")
+        compose.mainClock.advanceTimeBy(1_000)
+        bmp = save("maps-trip-diary-day")
+        assertTrue("その日の道は藍", countBluish(bmp) > 200)
+        assertTrue("ほかの日の道は薄いグレー", countGray(bmp, 0xD4..0xE4) > 100)
+        compose.onNodeWithContentDescription("日記をとじる").performClick()
+
+        // 次に開いたときも旅行のまま（設定に覚えている）
+        assertEquals(trip, com.whitemap.app.data.MapPrefs(app).selectedMapId.value)
+
+        // 旅行を消すと、いつもの地図に戻り、旅行の記録も消える
+        vm.deleteMap(vm.currentMap.value!!)
+        waitReally { compose.onAllNodesWithText("旅 6 回 · 目印 1").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(DEFAULT_MAP_ID, app.prefs.selectedMapId.value)
+        waitReally { runBlocking { app.database.mapDao().allMaps().size == 1 } }
+        runBlocking {
+            assertEquals(0, app.database.mapDao().pointsOf(trip).size)
+            assertEquals(0, app.database.mapDao().landmarksOf(trip).size)
+        }
+        // 最後の 1 枚は消せない
+        vm.deleteMap(vm.currentMap.value!!)
+        Thread.sleep(500)
+        compose.waitForIdle()
+        assertEquals(1, runBlocking { app.database.mapDao().allMaps() }.size)
+    }
+}
+
+/** 新しい地図を作ると、その地図（まだ真っ白）に切りかわる。 */
+class NewMapRenderTest : MapRenderTestBase() {
+    @Test
+    fun createsANewMapAndSwitchesToIt() {
+        grant()
+        seedThreeDays()
+        compose.setContent { MapScreen() }
+        waitForRoads()
+        val vm = ViewModelProvider(compose.activity)[MapViewModel::class.java]
+        vm.createMap("  通勤  ", PenColors.all.first { it.name == "深緑" }.argb)
+        waitReally { compose.onAllNodesWithText("通勤").fetchSemanticsNodes().isNotEmpty() }
+        // 距離・旅の回数・目印は別々に読みこむので、すべて新しい地図の分になるまで待つ
+        waitReally {
+            compose.onAllNodesWithText("0 m").fetchSemanticsNodes().isNotEmpty() &&
+                compose.onAllNodesWithText("旅 0 回 · 目印 0").fetchSemanticsNodes().isNotEmpty()
+        }
+        save("maps-new-empty")
     }
 }

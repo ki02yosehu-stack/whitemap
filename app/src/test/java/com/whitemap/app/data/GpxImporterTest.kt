@@ -141,4 +141,36 @@ class GpxImporterTest {
         // 時刻のない点は 1 秒ごとに並ぶ
         assertEquals(listOf(5_000L, 6_000L), dao.allPoints().filter { it.lat >= 36.0 }.map { it.time })
     }
+
+    @Test
+    fun eachMapKeepsItsOwnTripsAndLandmarks() = runBlocking {
+        // いつもの地図に記録してから、同じファイルを「旅行」に読みこむと、旅行の地図にも入る
+        recordSomeTrips()
+        val gpx = export()
+        val trip = dao.insertMap(MapEntity(name = "旅行", color = PenColors.all[2].argb, createdAt = 1))
+        val result = GpxImporter(app.database).import(gpx.byteInputStream(), mapId = trip)
+        assertEquals(4, result.trips)
+        assertEquals(2, result.landmarks)
+        assertEquals(0, result.skipped)
+        assertEquals(dao.pointsOf(DEFAULT_MAP_ID).size, dao.pointsOf(trip).size)
+        assertEquals(2, dao.landmarksOf(trip).size)
+        assertEquals(4, dao.tripCountOf(trip))
+        // 同じ地図に 2 回目は飛ばす
+        assertEquals(6, GpxImporter(app.database).import(gpx.byteInputStream(), mapId = trip).skipped)
+
+        // 書き出しは地図ごと：旅行の地図に 1 つだけ足した目印は、いつもの地図の書き出しには入らない
+        dao.insertLandmark(LandmarkEntity(lat = 36.0, lon = 140.0, name = "温泉", createdAt = 9, mapId = trip))
+        val out = StringWriter()
+        GpxWriter.write(out, dao.pointsOf(DEFAULT_MAP_ID), dao.landmarksOf(DEFAULT_MAP_ID))
+        assertTrue(!out.toString().contains("温泉"))
+
+        // 地図を消すと、その地図の旅・地点・目印だけが消える
+        val usualPoints = dao.pointsOf(DEFAULT_MAP_ID).size
+        dao.deleteMap(trip)
+        assertEquals(0, dao.pointsOf(trip).size)
+        assertEquals(0, dao.landmarksOf(trip).size)
+        assertEquals(usualPoints, dao.allPoints().size)
+        assertEquals(2, dao.allLandmarks().size)
+        assertEquals(listOf(DEFAULT_MAP_ID), dao.allMaps().map { it.id })
+    }
 }

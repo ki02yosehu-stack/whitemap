@@ -9,6 +9,7 @@ import com.whitemap.app.data.DiaryNoteEntity
 import com.whitemap.app.data.GpxImporter
 import com.whitemap.app.data.ImportResult
 import com.whitemap.app.data.LandmarkEntity
+import com.whitemap.app.data.MapEntity
 import com.whitemap.app.data.SavedCamera
 import com.whitemap.app.location.CurrentLocation
 import com.whitemap.app.location.TrackingService
@@ -20,6 +21,7 @@ import com.whitemap.app.util.RoadNetwork
 import com.whitemap.app.util.TrackGeometry
 import com.whitemap.app.util.WorldPoint
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -29,6 +31,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.shareIn
@@ -39,6 +42,7 @@ import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.ZoneId
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class MapViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as WhiteMapApp
     private val dao = app.database.mapDao()
@@ -48,18 +52,69 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     /** 地図の座標系。最初の位置が分かるまでは null（何も描けない）。 */
     val projection: StateFlow<LocalProjection?> = _projection.asStateFlow()
 
+    // ---- 地図（用途別） ----
+
+    /** 選んでいる地図の id。次に開いたときも覚えている。 */
+    private val selectedMapId: StateFlow<Long> = prefs.selectedMapId
+
+    /** すべての地図（作った順）。 */
+    val maps: StateFlow<List<MapEntity>> =
+        dao.observeMaps().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /** 選んでいる地図。読みこむまでは null。 */
+    val currentMap: StateFlow<MapEntity?> =
+        combine(maps, selectedMapId) { maps, id -> maps.firstOrNull { it.id == id } ?: maps.firstOrNull() }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    fun selectMap(id: Long) {
+        if (id == selectedMapId.value) return
+        closeDay()
+        prefs.setSelectedMapId(id)
+    }
+
+    /** 地図を作って、その地図に切りかえる。 */
+    fun createMap(name: String, color: Int) {
+        val clean = name.trim().take(MAP_NAME_MAX_LENGTH).ifEmpty { return }
+        viewModelScope.launch {
+            val id = dao.insertMap(MapEntity(name = clean, color = color, createdAt = System.currentTimeMillis()))
+            selectMap(id)
+        }
+    }
+
+    /** 名前と色を変える（道の組み立て直しは起きない。描くときの色が変わるだけ）。 */
+    fun updateMap(map: MapEntity, name: String, color: Int) {
+        val clean = name.trim().take(MAP_NAME_MAX_LENGTH).ifEmpty { map.name }
+        viewModelScope.launch { dao.updateMap(map.copy(name = clean, color = color)) }
+    }
+
+    /** その地図の旅の回数と目印の数（消す前の確認用）。 */
+    suspend fun countsOf(map: MapEntity): Pair<Int, Int> = dao.tripCountOf(map.id) to dao.landmarkCountOf(map.id)
+
+    /** 地図を、旅・地点・目印ごと消す。最後の 1 枚は消せない。 */
+    fun deleteMap(map: MapEntity) {
+        viewModelScope.launch {
+            val rest = dao.allMaps().filter { it.id != map.id }
+            if (rest.isEmpty()) return@launch
+            if (selectedMapId.value == map.id) selectMap(rest.first().id)
+            dao.deleteMap(map.id)
+        }
+    }
+
     /**
-     * 記録したすべての点（道・日記の両方で使うので 1 回だけ読む）。
+     * 選んでいる地図の点（道・日記の両方で使うので 1 回だけ読む）。
      *
      * 記録中は数秒ごとに点が増えるが、そのたびに地図全体を組み立て直すと重くなるので、
      * 記録中は [RECORDING_REFRESH_MS] に 1 回までにまとめる。待っている間に増えた点は、
      * 待ち終わったときに 1 回でまとめて読みこむ。
      */
-    private val points = dao.observePointsChanged()
-        .conflate()
-        .transform {
-            emit(dao.allPoints())
-            delay(if (TrackingService.isRecording.value) RECORDING_REFRESH_MS else IDLE_REFRESH_MS)
+    private val points = selectedMapId
+        .flatMapLatest { mapId ->
+            dao.observePointsChanged()
+                .conflate()
+                .transform {
+                    emit(dao.pointsOf(mapId))
+                    delay(if (TrackingService.isRecording.value) RECORDING_REFRESH_MS else IDLE_REFRESH_MS)
+                }
         }
         .shareIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), replay = 1)
 
@@ -127,10 +182,12 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     val landmarks: StateFlow<List<LandmarkEntity>> =
-        dao.observeLandmarks().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        selectedMapId.flatMapLatest { dao.observeLandmarks(it) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val tripCount: StateFlow<Int> =
-        dao.observeTripCount().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+        selectedMapId.flatMapLatest { dao.observeTripCount(it) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
 
     val isRecording: StateFlow<Boolean> = TrackingService.isRecording
     val currentLocation = CurrentLocation.location
@@ -138,6 +195,12 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     val savedCamera: SavedCamera? = prefs.camera()
 
     init {
+        // 選んでいた地図が見つからなければ（消したなど）、最初の地図にする
+        viewModelScope.launch {
+            maps.collect { list ->
+                if (list.isNotEmpty() && list.none { it.id == selectedMapId.value }) prefs.setSelectedMapId(list.first().id)
+            }
+        }
         // 原点が未設定なら、記録済みの最初の点か、最初に取れた現在地を原点にする
         if (_projection.value == null) {
             viewModelScope.launch {
@@ -163,7 +226,10 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     fun addLandmark(lat: Double, lon: Double, name: String) {
         viewModelScope.launch {
             dao.insertLandmark(
-                LandmarkEntity(lat = lat, lon = lon, name = name.trim(), createdAt = System.currentTimeMillis())
+                LandmarkEntity(
+                    lat = lat, lon = lon, name = name.trim(), createdAt = System.currentTimeMillis(),
+                    mapId = selectedMapId.value,
+                )
             )
         }
     }
@@ -176,15 +242,18 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { dao.deleteLandmark(landmark) }
     }
 
-    fun clearAll() {
-        viewModelScope.launch { dao.clearAll() }
+    /** 選んでいる地図の道と目印を消す（地図そのものと、日記のメモは残す）。 */
+    fun clearCurrentMap() {
+        val mapId = selectedMapId.value
+        viewModelScope.launch { dao.clearMap(mapId) }
     }
 
-    /** GPX ファイルとして書き出す。成功したら true。 */
+    /** 選んでいる地図の道と目印を GPX ファイルとして書き出す。成功したら true。 */
     suspend fun exportGpx(uri: Uri): Boolean = withContext(Dispatchers.IO) {
         runCatching {
-            val points = dao.allPoints()
-            val landmarks = dao.allLandmarks()
+            val mapId = selectedMapId.value
+            val points = dao.pointsOf(mapId)
+            val landmarks = dao.landmarksOf(mapId)
             val notes = dao.allNotes()
             app.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { w ->
                 GpxWriter.write(w, points, landmarks, notes)
@@ -192,10 +261,10 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         }.isSuccess
     }
 
-    /** GPX ファイルの道と目印を地図に足す。読めなかったら null。 */
+    /** GPX ファイルの道と目印を、選んでいる地図に足す。読めなかったら null。 */
     suspend fun importGpx(uri: Uri): ImportResult? = withContext(Dispatchers.IO) {
         runCatching {
-            val result = app.contentResolver.openInputStream(uri)?.use { GpxImporter(app.database).import(it) }
+            val result = app.contentResolver.openInputStream(uri)?.use { GpxImporter(app.database).import(it, selectedMapId.value) }
                 ?: error("cannot open $uri")
             // 入れ直した直後など、地図の基準点がまだないときは読みこんだ場所を基準にする
             result.firstPoint?.let { setOrigin(it.first, it.second) }
@@ -203,6 +272,9 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         }.getOrNull()
     }
 }
+
+/** 地図の名前の長さの上限（文字）。 */
+const val MAP_NAME_MAX_LENGTH = 20
 
 /** 一言メモの長さの上限（文字）。 */
 const val NOTE_MAX_LENGTH = 80

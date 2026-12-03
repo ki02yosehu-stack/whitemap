@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.toSize
 import com.whitemap.app.data.LandmarkEntity
+import com.whitemap.app.data.PenColors
 import com.whitemap.app.util.LocalProjection
 import com.whitemap.app.util.RoadLayers
 import com.whitemap.app.util.RoadNetwork
@@ -45,25 +46,36 @@ object MapColors {
 }
 
 /**
- * 道の見た目。黒の単線で、同じところを通った回数が多いほど濃く・少し太くなる。
+ * 道の見た目。地図ごとのペンの色の単線で、同じところを通った回数が多いほど濃く・少し太くなる。
  * index = 通った回数 - 1（それ以上は最後の値）。
  */
 object RoadStyle {
-    val colors = listOf(
-        Color(0xFF5A5A5A), // 1回
-        Color(0xFF383838), // 2回
-        Color(0xFF1C1C1C), // 3回
-        Color(0xFF000000), // 4回以上
-    )
+    /**
+     * 通った回数ごとに、ペンの色をどれだけ白に寄せるか（0 = ペンの色そのまま）。
+     * 墨（黒）なら 0.4.0 までと同じ #5A5A5A, #383838, #1C1C1C, #000000 になる。
+     */
+    private val towardWhite = floatArrayOf(90 / 255f, 56 / 255f, 28 / 255f, 0f)
+
     /** 線の太さ（dp）。拡大・縮小しても画面上の太さは変わらない。 */
     val widthsDp = listOf(2.0f, 2.4f, 2.8f, 3.2f)
 
-    fun index(level: Int): Int = (level - 1).coerceIn(0, colors.lastIndex)
+    /** ペンの色（ARGB）から、通った回数ごとの色（1 回, 2 回, 3 回, 4 回以上）を作る。 */
+    fun shades(penArgb: Int): List<Color> = towardWhite.map { Color(mixWithWhite(penArgb, it)) }
 
-    /** 日記で 1 日を見ているとき：その日以外の道（薄く・細く）と、その日の道。 */
+    /** sRGB のまま白と混ぜる（Compose の lerp は別の色空間で混ぜるので、墨の値がずれる）。 */
+    fun mixWithWhite(argb: Int, amount: Float): Int {
+        fun ch(shift: Int): Int {
+            val c = (argb shr shift) and 0xFF
+            return (c + (255 - c) * amount + 0.5f).toInt().coerceIn(0, 255) shl shift
+        }
+        return (0xFF shl 24) or ch(16) or ch(8) or ch(0)
+    }
+
+    fun index(level: Int): Int = (level - 1).coerceIn(0, towardWhite.size - 1)
+
+    /** 日記で 1 日を見ているとき：その日以外の道（薄いグレーで細く）。その日の道はペンの色で描く。 */
     val fadedColor = Color(0xFFDDDDDD)
     const val FADED_WIDTH_DP = 1.6f
-    val dayColor = Color(0xFF000000)
     const val DAY_WIDTH_DP = 3.2f
 }
 
@@ -129,10 +141,14 @@ fun WhiteMapCanvas(
     onLongPress: (WorldPoint) -> Unit,
     onLandmarkTap: (LandmarkEntity) -> Unit,
     modifier: Modifier = Modifier,
+    /** ペンの色（ARGB）。変えても道の組み立て直しや Path の作り直しは起きず、描く色だけが変わる。 */
+    penColor: Int = PenColors.INK.argb,
 ) {
     // 道の Path は、画面に入った区画の分だけ必要になったときに作る
     val roadCache = remember(roads) { PathCache(roads.layers) }
     val dayCache = remember(highlight) { highlight?.let { PathCache(it.roads.layers) } }
+    val shades = remember(penColor) { RoadStyle.shades(penColor) }
+    val dayColor = shades.last()
     val textMeasurer = rememberTextMeasurer()
     val labelStyle = remember {
         TextStyle(color = MapColors.Ink, fontSize = 12.sp, fontWeight = FontWeight.Medium)
@@ -192,13 +208,13 @@ fun WhiteMapCanvas(
             // 線の太さの分だけ広めに見る（画面の端で線が途切れないように）
             val view = visibleWorld(camera, size, marginPx = 8.dp.toPx())
             if (dayCache == null) {
-                // 黒の単線。何度も通ったところほど濃く
-                val styles = RoadStyle.colors.indices.map { RoadStyle.colors[it] to round(RoadStyle.widthsDp[it]) }
+                // ペンの色の単線。何度も通ったところほど濃く
+                val styles = shades.indices.map { shades[it] to round(RoadStyle.widthsDp[it]) }
                 drawRoads(roadCache, s, view) { level -> styles[RoadStyle.index(level)] }
             } else {
                 // 日記：これまでの地図は薄く残し、その日の道だけをはっきり
                 val faded = RoadStyle.fadedColor to round(RoadStyle.FADED_WIDTH_DP)
-                val day = RoadStyle.dayColor to round(RoadStyle.DAY_WIDTH_DP)
+                val day = dayColor to round(RoadStyle.DAY_WIDTH_DP)
                 drawRoads(roadCache, s, view) { faded }
                 drawRoads(dayCache, s, view) { day }
             }

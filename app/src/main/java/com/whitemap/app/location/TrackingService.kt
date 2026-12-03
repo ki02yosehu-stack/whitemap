@@ -19,6 +19,7 @@ import com.whitemap.app.WhiteMapApp
 import com.whitemap.app.data.PointEntity
 import com.whitemap.app.data.TrackEntity
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -38,10 +39,12 @@ class TrackingService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val writeLock = Mutex()
     private var stopUpdates: (() -> Unit)? = null
-    private var trackId: Long? = null
+    @Volatile private var trackId: Long? = null
+    private var recordJob: Job? = null
     private val filter = LocationFilter()
 
     private val dao by lazy { (application as WhiteMapApp).database.mapDao() }
+    private val prefs by lazy { (application as WhiteMapApp).prefs }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -103,16 +106,27 @@ class TrackingService : Service() {
     private fun startTracking() {
         _isRecording.value = true
         filter.reset()
-        scope.launch {
-            val id = dao.insertTrack(TrackEntity(startTime = System.currentTimeMillis()))
-            trackId = id
-            launch(Dispatchers.Main) {
-                if (!_isRecording.value) return@launch
-                stopUpdates = requestLocationUpdates(
-                    intervalMillis = 2_000,
-                    minDistanceMeters = 3f,
-                    onLocation = ::onLocation,
-                )
+        recordJob = scope.launch {
+            // 選んでいる地図に旅を作る。記録の途中で地図を変えたら、そこで旅を区切って新しい地図に続ける
+            var started = false
+            prefs.selectedMapId.collect { mapId ->
+                writeLock.withLock {
+                    if (!_isRecording.value) return@withLock
+                    val now = System.currentTimeMillis()
+                    trackId?.let { dao.finishTrack(it, now) }
+                    trackId = dao.insertTrack(TrackEntity(startTime = now, mapId = mapId))
+                }
+                if (!started) {
+                    started = true
+                    launch(Dispatchers.Main) {
+                        if (!_isRecording.value) return@launch
+                        stopUpdates = requestLocationUpdates(
+                            intervalMillis = 2_000,
+                            minDistanceMeters = 3f,
+                            onLocation = ::onLocation,
+                        )
+                    }
+                }
             }
         }
     }
@@ -142,10 +156,14 @@ class TrackingService : Service() {
         stopUpdates?.invoke()
         stopUpdates = null
         _isRecording.value = false
-        val id = trackId
-        trackId = null
-        if (id != null) {
-            scope.launch { writeLock.withLock { dao.finishTrack(id, System.currentTimeMillis()) } }
+        recordJob?.cancel()
+        recordJob = null
+        scope.launch {
+            writeLock.withLock {
+                val id = trackId
+                trackId = null
+                if (id != null) dao.finishTrack(id, System.currentTimeMillis())
+            }
         }
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -154,6 +172,7 @@ class TrackingService : Service() {
     override fun onDestroy() {
         stopUpdates?.invoke()
         _isRecording.value = false
+        recordJob?.cancel()
         trackId?.let { id ->
             runBlocking(Dispatchers.IO) { runCatching { dao.finishTrack(id, System.currentTimeMillis()) } }
         }
