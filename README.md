@@ -53,6 +53,34 @@ Android Studio でこのフォルダを開いて実行するか、Android SDK �
 ./gradlew testDebugUnitTest    # テスト（app/build/outputs/render/ に画面のPNGも出力）
 ```
 
+## Google Play 版
+
+Google Play でも公開する準備をしています（公開の手順は [docs/play/README.md](docs/play/README.md)）。
+
+- Play 版はパッケージ名が `com.ki02yosehu.whitemap`、署名も GitHub 版とは別なので、**別のアプリとして入ります**。GitHub 版の上から Play 版で上書きすることはできません。
+- GitHub 版の配布（上のリンクの `whitemap.apk`、上書き更新）は、これまでどおり続けます。
+- [プライバシーポリシー](https://ki02yosehu-stack.github.io/whitemap/privacy-policy.html)（`docs/privacy-policy.html`）
+
+### GitHub 版から Play 版に移るとき
+署名がちがうので上書きはできませんが、次の順にすると道・目印・日記のメモを引き継げます。
+1. GitHub 版で、メニュー →「GPXで書き出す」でファイルを保存する
+2. GitHub 版をアンインストールする
+3. Google Play から「白紙の地図」を入れる
+4. Play 版で、メニュー →「GPXから読みこむ」で 1. のファイルを選ぶ
+
+### ビルドの分け方（開発者向け）
+ビルドは GitHub 版（`github`）と Play 版（`play`）の 2 つに分かれています。
+
+```sh
+./gradlew assembleGithubRelease     # GitHub 版 APK: app/build/outputs/apk/github/release/app-github-release.apk
+./gradlew bundlePlayRelease         # Play 版 AAB:   app/build/outputs/bundle/playRelease/app-play-release.aab
+./gradlew installGithubDebug        # 接続中の端末へインストール（GitHub 版）
+./gradlew testGithubDebugUnitTest   # テスト（app/build/outputs/render/ と store-screenshots/ に画面の PNG も出力）
+```
+
+上の「手元でビルド」の `assembleDebug` は両方の版を作り、APK は `app/build/outputs/apk/github/debug/` と `.../play/debug/` に出ます（`installDebug` は `installGithubDebug` に変わりました）。
+Play 版の署名に使うアップロード鍵はリポジトリに入れず、環境変数か GitHub Secrets から読みます。鍵がない環境では、Play 版だけ署名なしで作られます。
+
 ## しくみ
 
 | 部分 | ファイル |

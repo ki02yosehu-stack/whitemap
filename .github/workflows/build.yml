@@ -12,6 +12,13 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      # Google Play 版のアップロード鍵（docs/play/README.md の手順で Secrets に登録する）。
+      # 登録していないとき（フォークからのプルリクエストなど）は、Play 版だけ署名せずに進む。
+      PLAY_UPLOAD_KEYSTORE_BASE64: ${{ secrets.PLAY_UPLOAD_KEYSTORE_BASE64 }}
+      PLAY_UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.PLAY_UPLOAD_KEYSTORE_PASSWORD }}
+      PLAY_UPLOAD_KEY_ALIAS: ${{ secrets.PLAY_UPLOAD_KEY_ALIAS }}
+      PLAY_UPLOAD_KEY_PASSWORD: ${{ secrets.PLAY_UPLOAD_KEY_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
 
@@ -22,38 +29,74 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      # アプリのコードは GitHub 版と Play 版で同じなので、テストは GitHub 版で 1 回だけ回す
       - name: Unit tests
-        run: ./gradlew testDebugUnitTest
+        run: ./gradlew testGithubDebugUnitTest
 
-      - name: Build APK
-        run: ./gradlew assembleDebug assembleRelease
+      - name: Lint
+        run: ./gradlew lintGithubRelease lintPlayRelease
+
+      # GitHub 版の APK と、Google Play 版の AAB
+      - name: Build
+        run: ./gradlew assembleGithubDebug assembleGithubRelease bundlePlayRelease
+
+      - name: Collect outputs
+        id: outputs
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/github/release/app-github-release.apk dist/whitemap.apk
+          cp app/build/outputs/mapping/githubRelease/mapping.txt dist/whitemap-mapping.txt
+          if [ -n "$PLAY_UPLOAD_KEYSTORE_BASE64" ] && jarsigner -verify app/build/outputs/bundle/playRelease/app-play-release.aab | grep -q "jar verified"; then
+            cp app/build/outputs/bundle/playRelease/app-play-release.aab dist/whitemap-play.aab
+            cp app/build/outputs/mapping/playRelease/mapping.txt dist/whitemap-play-mapping.txt
+            echo "play=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Play のアップロード鍵が Secrets にないため、whitemap-play.aab は作りません。"
+            echo "play=false" >> "$GITHUB_OUTPUT"
+          fi
+          ls -la dist
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: whitemap-apk
           path: |
-            app/build/outputs/apk/release/app-release.apk
-            app/build/outputs/apk/debug/app-debug.apk
+            dist/whitemap.apk
+            app/build/outputs/apk/github/debug/app-github-debug.apk
+
+      - name: Upload Play bundle
+        if: steps.outputs.outputs.play == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: whitemap-play
+          path: |
+            dist/whitemap-play.aab
+            dist/whitemap-play-mapping.txt
 
       - name: Upload rendered screens
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: rendered-screens
-          path: app/build/outputs/render/
+          path: |
+            app/build/outputs/render/
+            app/build/outputs/store-screenshots/
 
       # ログインなし・zip なしで落とせる直接リンクを作る:
       #   https://github.com/<owner>/<repo>/releases/latest/download/whitemap.apk
+      # Play 版の AAB（whitemap-play.aab）と、Play Console に上げる R8 の対応表（mapping）も添える。
       - name: Publish APK as a release
         if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           version=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
-          cp app/build/outputs/apk/release/app-release.apk whitemap.apk
-          gh release create "build-${{ github.run_number }}" whitemap.apk \
+          files="dist/whitemap.apk dist/whitemap-mapping.txt"
+          if [ "${{ steps.outputs.outputs.play }}" = "true" ]; then
+            files="$files dist/whitemap-play.aab dist/whitemap-play-mapping.txt"
+          fi
+          gh release create "build-${{ github.run_number }}" $files \
             --target "${{ github.sha }}" \
             --title "白紙の地図 ${version} (build ${{ github.run_number }})" \
-            --notes "whitemap.apk をスマホでダウンロードして開くとインストールできます。バージョン 0.2.0 以降が入っていれば、そのまま上書き更新され、記録は残ります。" \
+            --notes "whitemap.apk をスマホでダウンロードして開くとインストールできます。バージョン 0.2.0 以降が入っていれば、そのまま上書き更新され、記録は残ります。（whitemap-play.aab と *-mapping.txt は Google Play で公開するためのファイルです。スマホには入れられません）" \
             --latest
