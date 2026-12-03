@@ -173,4 +173,70 @@ class GpxImporterTest {
         assertEquals(2, dao.allLandmarks().size)
         assertEquals(listOf(DEFAULT_MAP_ID), dao.allMaps().map { it.id })
     }
+
+    /** 地図ごとの中身（地図の名前・色 → 旅の回数・点の数・目印）。 */
+    private suspend fun mapsSummary(): Map<Pair<String, Int>, Triple<Int, Int, List<String>>> =
+        dao.allMaps().associate { m ->
+            (m.name to m.color) to Triple(dao.tripCountOf(m.id), dao.pointsOf(m.id).size, dao.landmarksOf(m.id).map { it.name })
+        }
+
+    private suspend fun exportAllMaps(): String {
+        val out = StringWriter()
+        GpxWriter.write(
+            out, dao.pointsOfAllMaps(), dao.allLandmarks(), dao.allNotes(),
+            dao.allMaps(), dao.allTracks().associate { it.id to it.mapId },
+        )
+        return out.toString()
+    }
+
+    @Test
+    fun exportingAllMapsRestoresEachMapWithItsNameAndColor() = runBlocking {
+        recordSomeTrips() // いつもの地図
+        val red = PenColors.all[2].argb
+        val trip = dao.insertMap(MapEntity(name = "旅行 <夏>", color = red, createdAt = 1))
+        val t = dao.insertTrack(TrackEntity(startTime = 1_800_000_000_000, mapId = trip))
+        dao.insertPoints((0..20).map { PointEntity(trackId = t, lat = 36.0 + it * 0.0001, lon = 140.0, time = 1_800_000_000_000 + it * 3_000L, accuracy = 5f) })
+        dao.insertLandmark(LandmarkEntity(lat = 36.0, lon = 140.0, name = "温泉", createdAt = 9, mapId = trip))
+        dao.insertMap(MapEntity(name = "通勤", color = PenColors.all[1].argb, createdAt = 2)) // 空の地図
+        val before = mapsSummary()
+        val gpx = exportAllMaps()
+
+        // アンインストール → 入れ直し（最初の地図だけがある状態）
+        dao.clearAll()
+        dao.allMaps().filter { it.id != DEFAULT_MAP_ID }.forEach { dao.deleteMap(it.id) }
+        assertEquals(1, dao.allMaps().size)
+
+        val result = GpxImporter(app.database).import(gpx.byteInputStream(), mapId = DEFAULT_MAP_ID)
+        assertEquals(2, result.maps) // 旅行と通勤を作る（いつもの地図は名前が同じなのでそこへ）
+        assertEquals(5, result.trips)
+        assertEquals(3, result.landmarks)
+        assertEquals(before, mapsSummary())
+
+        // もう一度読みこんでも、地図も旅も増えない
+        val again = GpxImporter(app.database).import(gpx.byteInputStream(), mapId = DEFAULT_MAP_ID)
+        assertEquals(0, again.maps)
+        assertEquals(0, again.trips)
+        assertEquals(before, mapsSummary())
+    }
+
+    @Test
+    fun oneMapExportGoesBackToThatMapEvenIfAnotherIsSelected() = runBlocking {
+        val trip = dao.insertMap(MapEntity(name = "旅行", color = PenColors.all[2].argb, createdAt = 1))
+        val t = dao.insertTrack(TrackEntity(startTime = 1_800_000_000_000, mapId = trip))
+        dao.insertPoints((0..5).map { PointEntity(trackId = t, lat = 36.0 + it * 0.0001, lon = 140.0, time = 1_800_000_000_000 + it * 3_000L, accuracy = 5f) })
+        val out = StringWriter()
+        GpxWriter.write(
+            out, dao.pointsOf(trip), dao.landmarksOf(trip), emptyList(),
+            dao.allMaps().filter { it.id == trip }, dao.allTracks().associate { it.id to it.mapId },
+        )
+        dao.deleteMap(trip)
+
+        // いつもの地図を選んだまま読みこんでも、「旅行」の地図ができてそこに入る
+        val result = GpxImporter(app.database).import(out.toString().byteInputStream(), mapId = DEFAULT_MAP_ID)
+        assertEquals(1, result.maps)
+        val restored = dao.allMaps().single { it.name == "旅行" }
+        assertEquals(PenColors.all[2].argb, restored.color)
+        assertEquals(6, dao.pointsOf(restored.id).size)
+        assertEquals(0, dao.pointsOf(DEFAULT_MAP_ID).size)
+    }
 }

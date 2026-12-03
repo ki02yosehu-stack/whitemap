@@ -89,6 +89,13 @@ interface MapDao {
     )
     suspend fun pointsOf(mapId: Long): List<PointEntity>
 
+    /** すべての地図の点（どの地図にも属さない点は除く）。 */
+    @Query(
+        "SELECT points.* FROM points JOIN tracks ON points.trackId = tracks.id " +
+            "ORDER BY points.trackId, points.time, points.id"
+    )
+    suspend fun pointsOfAllMaps(): List<PointEntity>
+
     @Query("DELETE FROM points WHERE trackId IN (SELECT id FROM tracks WHERE mapId = :mapId)")
     suspend fun deletePointsOfMap(mapId: Long)
 

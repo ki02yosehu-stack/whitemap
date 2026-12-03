@@ -12,11 +12,28 @@ data class GpxData(
     val waypoints: List<GpxWaypoint>,
     /** このアプリが書き出した日記のメモ。 */
     val notes: List<GpxNote> = emptyList(),
-)
+    /** このアプリが書き出した地図（名前とペンの色）。 */
+    val maps: List<GpxMap> = emptyList(),
+    /** 旅ごとの地図の key（[tracks] と同じ順。地図の情報がない旅は null）。空なら、どの旅にも地図の情報はない。 */
+    val trackMapKeys: List<String?> = emptyList(),
+) {
+    /** i 番目の旅の地図の key。 */
+    fun trackMapKey(i: Int): String? = trackMapKeys.getOrNull(i)
+}
 
 data class GpxPoint(val lat: Double, val lon: Double, val time: Long?)
 
-data class GpxWaypoint(val lat: Double, val lon: Double, val name: String, val time: Long?)
+data class GpxWaypoint(
+    val lat: Double,
+    val lon: Double,
+    val name: String,
+    val time: Long?,
+    /** どの地図の目印か（このアプリが書き出したファイルのみ）。 */
+    val mapKey: String? = null,
+)
+
+/** 地図の名前とペンの色（ARGB）。key はファイルの中で旅・目印から地図を指すための値。 */
+data class GpxMap(val key: String, val name: String, val color: Int)
 
 /** 日記のメモ。date は "2026-12-01" の形。 */
 data class GpxNote(val date: String, val text: String)
@@ -34,7 +51,17 @@ object GpxReader {
         runCatching { factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
         val handler = Handler()
         factory.newSAXParser().parse(input, handler)
-        return GpxData(handler.tracks, handler.waypoints, handler.notes)
+        return GpxData(
+            handler.tracks, handler.waypoints, handler.notes, handler.maps,
+            if (handler.trackMapKeys.any { it != null }) handler.trackMapKeys else emptyList(),
+        )
+    }
+
+    /** "#RRGGBB" を ARGB（不透明）にする。 */
+    fun parseColor(text: String?): Int? {
+        val hex = text?.trim()?.removePrefix("#") ?: return null
+        if (hex.length != 6) return null
+        return hex.toIntOrNull(16)?.let { it or 0xFF000000.toInt() }
     }
 
     fun parseTime(text: String): Long? =
@@ -44,7 +71,12 @@ object GpxReader {
         val tracks = ArrayList<List<GpxPoint>>()
         val waypoints = ArrayList<GpxWaypoint>()
         val notes = ArrayList<GpxNote>()
+        val maps = ArrayList<GpxMap>()
+        val trackMapKeys = ArrayList<String?>()
         private var noteDate: String? = null
+        private var inMapRef = false
+        private var trackMapKey: String? = null
+        private var waypointMapKey: String? = null
 
         private var track: ArrayList<GpxPoint>? = null
         private var inPoint = false
@@ -62,7 +94,10 @@ object GpxReader {
         override fun startElement(uri: String?, localName: String?, qName: String?, attrs: Attributes) {
             text.setLength(0)
             when (tag(localName, qName)) {
-                "trk" -> track = ArrayList()
+                "trk" -> {
+                    track = ArrayList()
+                    trackMapKey = null
+                }
                 "trkpt" -> if (track != null) {
                     inPoint = true
                     readPosition(attrs)
@@ -73,7 +108,17 @@ object GpxReader {
                 }
                 // ほかのアプリが同じ名前の拡張を使っていても、このアプリのメモだけを読む
                 "note" -> if (uri == GpxWriter.NAMESPACE) noteDate = attrs.getValue("date")?.trim()
+                "mapRef" -> inMapRef = uri == GpxWriter.NAMESPACE
+                "map" -> if (uri == GpxWriter.NAMESPACE) readMap(attrs)
             }
+        }
+
+        private fun readMap(attrs: Attributes) {
+            val key = attrs.getValue("key")?.trim().orEmpty()
+            val name = attrs.getValue("name")?.trim().orEmpty()
+            if (key.isEmpty() || name.isEmpty()) return
+            val color = parseColor(attrs.getValue("color")) ?: return
+            if (maps.none { it.key == key }) maps.add(GpxMap(key, name, color))
         }
 
         private fun readPosition(attrs: Attributes) {
@@ -84,6 +129,7 @@ object GpxReader {
             lon = lo ?: 0.0
             time = null
             name = null
+            waypointMapKey = null
         }
 
         override fun characters(ch: CharArray, start: Int, length: Int) {
@@ -98,12 +144,20 @@ object GpxReader {
                     if (inPoint && valid) track?.add(GpxPoint(lat, lon, time))
                     inPoint = false
                 }
+                "mapRef" -> if (inMapRef) {
+                    val key = text.toString().trim().ifEmpty { null }
+                    if (inWaypoint) waypointMapKey = key else if (track != null) trackMapKey = key
+                    inMapRef = false
+                }
                 "wpt" -> {
-                    if (valid) waypoints.add(GpxWaypoint(lat, lon, name.orEmpty(), time))
+                    if (valid) waypoints.add(GpxWaypoint(lat, lon, name.orEmpty(), time, waypointMapKey))
                     inWaypoint = false
                 }
                 "trk" -> {
-                    track?.takeIf { it.isNotEmpty() }?.let { tracks.add(it) }
+                    track?.takeIf { it.isNotEmpty() }?.let {
+                        tracks.add(it)
+                        trackMapKeys.add(trackMapKey)
+                    }
                     track = null
                 }
                 "note" -> {

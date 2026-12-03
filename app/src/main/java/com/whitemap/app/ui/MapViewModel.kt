@@ -248,15 +248,21 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { dao.clearMap(mapId) }
     }
 
-    /** 選んでいる地図の道と目印を GPX ファイルとして書き出す。成功したら true。 */
-    suspend fun exportGpx(uri: Uri): Boolean = withContext(Dispatchers.IO) {
+    /**
+     * GPX ファイルとして書き出す。成功したら true。
+     * @param allMaps true ならすべての地図を、false なら選んでいる地図だけを書き出す。
+     *   どちらも地図の名前とペンの色を入れるので、読みこむと元の地図に戻る。
+     */
+    suspend fun exportGpx(uri: Uri, allMaps: Boolean = false): Boolean = withContext(Dispatchers.IO) {
         runCatching {
             val mapId = selectedMapId.value
-            val points = dao.pointsOf(mapId)
-            val landmarks = dao.landmarksOf(mapId)
+            val maps = dao.allMaps().filter { allMaps || it.id == mapId }
+            val points = if (allMaps) dao.pointsOfAllMaps() else dao.pointsOf(mapId)
+            val landmarks = if (allMaps) dao.allLandmarks().filter { l -> maps.any { it.id == l.mapId } } else dao.landmarksOf(mapId)
+            val trackMapIds = dao.allTracks().associate { it.id to it.mapId }
             val notes = dao.allNotes()
             app.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { w ->
-                GpxWriter.write(w, points, landmarks, notes)
+                GpxWriter.write(w, points, landmarks, notes, maps, trackMapIds)
             } ?: error("cannot open $uri")
         }.isSuccess
     }

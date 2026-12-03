@@ -184,11 +184,13 @@ fun MapScreen(vm: MapViewModel = viewModel()) {
     var confirmClear by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
 
+    // 書き出すのが「すべての地図」か「選んでいる地図」か（ファイルの場所を選ぶ画面から戻ったときに使う）
+    var exportAllMaps by rememberSaveable { mutableStateOf(false) }
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/gpx+xml")
     ) { uri ->
         if (uri != null) scope.launch {
-            val ok = vm.exportGpx(uri)
+            val ok = vm.exportGpx(uri, allMaps = exportAllMaps)
             snackbar.showSnackbar(if (ok) "GPXファイルに書き出しました" else "書き出しに失敗しました")
         }
     }
@@ -199,10 +201,11 @@ fun MapScreen(vm: MapViewModel = viewModel()) {
             snackbar.showSnackbar(
                 when {
                     result == null -> "読みこめませんでした（GPXファイルではないようです）"
-                    result.trips == 0 && result.landmarks == 0 && result.skipped > 0 ->
+                    result.trips == 0 && result.landmarks == 0 && result.maps == 0 && result.skipped > 0 ->
                         "すべて、すでに地図にあります"
-                    result.trips == 0 && result.landmarks == 0 -> "道も目印も入っていないファイルでした"
-                    else -> "旅 ${result.trips} 回・目印 ${result.landmarks} 個を読みこみました" +
+                    result.trips == 0 && result.landmarks == 0 && result.maps == 0 -> "道も目印も入っていないファイルでした"
+                    else -> (if (result.maps > 0) "地図 ${result.maps} 枚と、" else "") +
+                        "旅 ${result.trips} 回・目印 ${result.landmarks} 個を読みこみました" +
                         if (result.skipped > 0) "（すでにある ${result.skipped} 件は飛ばしました）" else ""
                 }
             )
@@ -298,10 +301,19 @@ fun MapScreen(vm: MapViewModel = viewModel()) {
                                 onClick = { menuOpen = false; showDiary = true },
                             )
                             DropdownMenuItem(
-                                text = { Text("GPXで書き出す") },
+                                text = { Text("この地図をGPXで書き出す") },
                                 onClick = {
                                     menuOpen = false
-                                    exportLauncher.launch("whitemap-${currentMap?.name.orEmpty()}.gpx")
+                                    exportAllMaps = false
+                                    exportLauncher.launch(gpxFileName(currentMap?.name))
+                                },
+                            )
+                            if (maps.size > 1) DropdownMenuItem(
+                                text = { Text("すべての地図をGPXで書き出す") },
+                                onClick = {
+                                    menuOpen = false
+                                    exportAllMaps = true
+                                    exportLauncher.launch(gpxFileName(null))
                                 },
                             )
                             DropdownMenuItem(
@@ -490,13 +502,19 @@ fun MapScreen(vm: MapViewModel = viewModel()) {
                         "・地図を長押しすると、そこに目印を書きこめます。目印をタップすると名前の変更・削除ができます。\n" +
                         "・2本指で拡大・縮小、2本指をひねると回転、ダブルタップで拡大。回したときは右上の矢印で北が上に戻ります。\n" +
                         "・右上の本のボタンで日記を開くと、日ごとに歩いた道を見返せます。その日のカードの下を押すと、一言メモを残せます。\n" +
-                        "・記録は端末の中だけに保存されます。メニューの「GPXで書き出す」で控えを取り、「GPXから読みこむ」で戻せます（機種変更や入れ直しのときに）。\n\n" +
+                        "・記録は端末の中だけに保存されます。メニューの「すべての地図をGPXで書き出す」で控えを取り、「GPXから読みこむ」で戻せます（地図の名前とペンの色も戻ります。機種変更や入れ直しのときに）。\n\n" +
                         "バージョン $versionName"
                 )
             },
             confirmButton = { TextButton(onClick = { showAbout = false }) { Text("とじる") } },
         )
     }
+}
+
+/** 書き出すファイルの名前。ファイル名に使えない文字は _ にする。null ならすべての地図。 */
+internal fun gpxFileName(mapName: String?): String {
+    val name = mapName?.replace(Regex("""[\\/:*?"<>|\s]+"""), "_")?.trim('_')?.ifEmpty { null }
+    return if (name == null) "whitemap-all.gpx" else "whitemap-$name.gpx"
 }
 
 @Composable

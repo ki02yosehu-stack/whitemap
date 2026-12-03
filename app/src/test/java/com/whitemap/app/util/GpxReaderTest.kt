@@ -1,6 +1,7 @@
 package com.whitemap.app.util
 
 import com.whitemap.app.data.LandmarkEntity
+import com.whitemap.app.data.MapEntity
 import com.whitemap.app.data.PointEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -93,5 +94,37 @@ class GpxReaderTest {
         assertEquals(1, data.tracks.size)
         // このアプリのメモだけを読む。空のメモ・壊れた日付は捨てる
         assertEquals(listOf(GpxNote("2026-12-01", "銀杏 & 焼き芋")), data.notes)
+    }
+
+    @Test
+    fun readsMapsAndWhichMapEachTripAndLandmarkBelongsTo() {
+        val data = read(
+            """<gpx xmlns="http://www.topografix.com/GPX/1/1" xmlns:wm="urn:whitemap:gpx:1">
+              <wpt lat="35.0" lon="139.0"><name>温泉</name><extensions><wm:mapRef>7</wm:mapRef></extensions></wpt>
+              <wpt lat="35.1" lon="139.0"><name>地図なし</name></wpt>
+              <trk><name>a</name><extensions><wm:mapRef>7</wm:mapRef></extensions><trkseg><trkpt lat="35.0" lon="139.0"/></trkseg></trk>
+              <trk><name>b</name><trkseg><trkpt lat="35.0" lon="139.1"/></trkseg></trk>
+              <extensions>
+                <wm:map key="7" name="旅行 &lt;夏&gt;" color="#B8402A"/>
+                <wm:map key="8" name="" color="#000000"/>
+                <wm:map key="9" name="色がこわれている" color="red"/>
+              </extensions>
+            </gpx>"""
+        )
+        assertEquals(listOf(GpxMap("7", "旅行 <夏>", 0xFFB8402A.toInt())), data.maps)
+        assertEquals("7", data.trackMapKey(0))
+        assertNull(data.trackMapKey(1))
+        assertEquals(listOf("7", null), data.waypoints.map { it.mapKey })
+    }
+
+    @Test
+    fun writesMapColorsAsHex() {
+        val out = StringWriter()
+        GpxWriter.write(
+            out, emptyList(), emptyList(), emptyList(),
+            listOf(MapEntity(id = 3, name = "藍", color = 0xFF1F3F73.toInt(), createdAt = 0)),
+        )
+        assertTrue(out.toString(), out.toString().contains("""<wm:map key="3" name="藍" color="#1F3F73"/>"""))
+        assertEquals(0xFF1F3F73.toInt(), read(out.toString()).maps.single().color)
     }
 }
