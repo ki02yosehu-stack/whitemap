@@ -49,20 +49,30 @@ object GpxWriter {
             out.appendLine("""  </wpt>""")
         }
         points.groupBy { it.trackId }.forEach { (trackId, pts) ->
-            out.appendLine("""  <trk><name>trip $trackId</name>${mapRef(trackMapIds[trackId])}<trkseg>""")
-            for (p in pts) {
-                out.appendLine(
-                    """    <trkpt lat="${p.lat}" lon="${p.lon}"><time>${iso.format(Date(p.time))}</time></trkpt>"""
-                )
+            out.appendLine("""  <trk><name>trip $trackId</name>${mapRef(trackMapIds[trackId])}""")
+            // ペンを持ち替えたところで trkseg を分け、地図のペン以外の色は <wm:pen> で添える
+            var start = 0
+            while (start < pts.size) {
+                var end = start
+                while (end + 1 < pts.size && pts[end + 1].color == pts[start].color) end++
+                out.appendLine("""   <trkseg>""")
+                for (i in start..end) {
+                    val p = pts[i]
+                    out.appendLine(
+                        """    <trkpt lat="${p.lat}" lon="${p.lon}"><time>${iso.format(Date(p.time))}</time></trkpt>"""
+                    )
+                }
+                pts[start].color?.let { out.appendLine("""    <extensions><wm:pen>${hex(it)}</wm:pen></extensions>""") }
+                out.appendLine("""   </trkseg>""")
+                start = end + 1
             }
-            out.appendLine("""  </trkseg></trk>""")
+            out.appendLine("""  </trk>""")
         }
         val written = notes.filter { it.text.isNotBlank() }
         if (written.isNotEmpty() || maps.isNotEmpty()) {
             out.appendLine("""  <extensions>""")
             for (m in maps) {
-                val rgb = "#%06X".format(m.color and 0xFFFFFF)
-                out.appendLine("""    <wm:map key="${m.id}" name="${escape(m.name)}" color="$rgb"/>""")
+                out.appendLine("""    <wm:map key="${m.id}" name="${escape(m.name)}" color="${hex(m.color)}"/>""")
             }
             for (n in written) {
                 out.appendLine("""    <wm:note xmlns:wm="$NAMESPACE" date="${escape(n.date)}">${escape(n.text)}</wm:note>""")
@@ -72,6 +82,9 @@ object GpxWriter {
         out.appendLine("</gpx>")
         out.flush()
     }
+
+    /** ARGB を "#RRGGBB" にする。 */
+    fun hex(argb: Int): String = "#%06X".format(argb and 0xFFFFFF)
 
     fun escape(s: String): String = buildString {
         for (c in s) when (c) {

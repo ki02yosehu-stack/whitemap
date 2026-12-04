@@ -21,7 +21,8 @@ data class GpxData(
     fun trackMapKey(i: Int): String? = trackMapKeys.getOrNull(i)
 }
 
-data class GpxPoint(val lat: Double, val lon: Double, val time: Long?)
+/** @property pen ペンの色（ARGB）。このアプリが地図のペン以外の色で記録した点だけ。 */
+data class GpxPoint(val lat: Double, val lon: Double, val time: Long?, val pen: Int? = null)
 
 data class GpxWaypoint(
     val lat: Double,
@@ -75,6 +76,9 @@ object GpxReader {
         val trackMapKeys = ArrayList<String?>()
         private var noteDate: String? = null
         private var inMapRef = false
+        private var inPen = false
+        private var segmentStart = -1
+        private var segmentPen: Int? = null
         private var trackMapKey: String? = null
         private var waypointMapKey: String? = null
 
@@ -109,6 +113,11 @@ object GpxReader {
                 // ほかのアプリが同じ名前の拡張を使っていても、このアプリのメモだけを読む
                 "note" -> if (uri == GpxWriter.NAMESPACE) noteDate = attrs.getValue("date")?.trim()
                 "mapRef" -> inMapRef = uri == GpxWriter.NAMESPACE
+                "trkseg" -> if (track != null) {
+                    segmentStart = track!!.size
+                    segmentPen = null
+                }
+                "pen" -> inPen = uri == GpxWriter.NAMESPACE
                 "map" -> if (uri == GpxWriter.NAMESPACE) readMap(attrs)
             }
         }
@@ -143,6 +152,20 @@ object GpxReader {
                 "trkpt" -> {
                     if (inPoint && valid) track?.add(GpxPoint(lat, lon, time))
                     inPoint = false
+                }
+                "pen" -> if (inPen) {
+                    if (segmentStart >= 0) segmentPen = parseColor(text.toString())
+                    inPen = false
+                }
+                // ペンの色は trkseg の最後に書いてあるので、終わったところでその区間の点に付ける
+                "trkseg" -> {
+                    val t = track
+                    val pen = segmentPen
+                    if (t != null && pen != null && segmentStart >= 0) {
+                        for (i in segmentStart until t.size) t[i] = t[i].copy(pen = pen)
+                    }
+                    segmentStart = -1
+                    segmentPen = null
                 }
                 "mapRef" -> if (inMapRef) {
                     val key = text.toString().trim().ifEmpty { null }

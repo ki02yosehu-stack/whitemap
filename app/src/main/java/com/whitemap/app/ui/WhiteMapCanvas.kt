@@ -31,6 +31,7 @@ import com.whitemap.app.data.PenColors
 import com.whitemap.app.util.LocalProjection
 import com.whitemap.app.util.RoadLayers
 import com.whitemap.app.util.RoadNetwork
+import com.whitemap.app.util.RoadStroke
 import com.whitemap.app.util.TrackGeometry
 import com.whitemap.app.util.WorldPoint
 import kotlin.math.ceil
@@ -103,6 +104,15 @@ private class PathCache(val layers: RoadLayers) {
     }
 }
 
+/** ペンの色ごとの濃淡を、使うたびに作らないよう取っておく。 */
+private class ShadeCache(private val mapPen: Int) {
+    private val cache = HashMap<Int, List<Color>>()
+
+    fun of(color: Int): List<Color> = cache.getOrPut(color) {
+        RoadStyle.shades(if (color == RoadStroke.DEFAULT_PEN) mapPen else color)
+    }
+}
+
 /** 画面に見えている範囲（ローカル座標、m）。回転していても全体が入る長方形。 */
 private class WorldRect(val minX: Double, val minY: Double, val maxX: Double, val maxY: Double)
 
@@ -119,12 +129,12 @@ private inline fun DrawScope.drawRoads(
     cache: PathCache,
     scale: Float,
     view: WorldRect,
-    styleOf: (level: Int) -> Pair<Color, Stroke>,
+    styleOf: (level: Int, color: Int) -> Pair<Color, Stroke>,
 ) {
     val lod = cache.layers.lodFor(scale)
     for (bucket in lod.buckets) {
         if (!bucket.intersects(view.minX, view.minY, view.maxX, view.maxY)) continue
-        val (color, stroke) = styleOf(bucket.level)
+        val (color, stroke) = styleOf(bucket.level, bucket.color)
         drawPath(cache.pathOf(bucket), color, style = stroke)
     }
 }
@@ -147,8 +157,8 @@ fun WhiteMapCanvas(
     // 道の Path は、画面に入った区画の分だけ必要になったときに作る
     val roadCache = remember(roads) { PathCache(roads.layers) }
     val dayCache = remember(highlight) { highlight?.let { PathCache(it.roads.layers) } }
-    val shades = remember(penColor) { RoadStyle.shades(penColor) }
-    val dayColor = shades.last()
+    // ペンの色ごとの濃淡（4 段階）。地図のペン（DEFAULT_PEN）は penColor で描く
+    val shades = remember(penColor) { ShadeCache(penColor) }
     val textMeasurer = rememberTextMeasurer()
     val labelStyle = remember {
         TextStyle(color = MapColors.Ink, fontSize = 12.sp, fontWeight = FontWeight.Medium)
@@ -209,14 +219,18 @@ fun WhiteMapCanvas(
             val view = visibleWorld(camera, size, marginPx = 8.dp.toPx())
             if (dayCache == null) {
                 // ペンの色の単線。何度も通ったところほど濃く
-                val styles = shades.indices.map { shades[it] to round(RoadStyle.widthsDp[it]) }
-                drawRoads(roadCache, s, view) { level -> styles[RoadStyle.index(level)] }
+                val widths = RoadStyle.widthsDp.map { round(it) }
+                drawRoads(roadCache, s, view) { level, color ->
+                    val i = RoadStyle.index(level)
+                    shades.of(color)[i] to widths[i]
+                }
             } else {
                 // 日記：これまでの地図は薄く残し、その日の道だけをはっきり
                 val faded = RoadStyle.fadedColor to round(RoadStyle.FADED_WIDTH_DP)
-                val day = dayColor to round(RoadStyle.DAY_WIDTH_DP)
-                drawRoads(roadCache, s, view) { faded }
-                drawRoads(dayCache, s, view) { day }
+                val dayStroke = round(RoadStyle.DAY_WIDTH_DP)
+                drawRoads(roadCache, s, view) { _, _ -> faded }
+                // その日の道は、それぞれのペンのいちばん濃い色で
+                drawRoads(dayCache, s, view) { _, color -> shades.of(color).last() to dayStroke }
             }
         }
 

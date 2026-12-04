@@ -73,7 +73,7 @@ class GpxImporter(private val database: AppDatabase) {
                 val trackId = dao.insertTrack(TrackEntity(startTime = times.first(), endTime = times.last(), mapId = trackMap))
                 dao.insertPoints(
                     track.mapIndexed { i, p ->
-                        PointEntity(trackId = trackId, lat = p.lat, lon = p.lon, time = times[i], accuracy = 0f)
+                        PointEntity(trackId = trackId, lat = p.lat, lon = p.lon, time = times[i], accuracy = 0f, color = p.pen)
                     }
                 )
                 if (firstPoint == null) firstPoint = first.lat to first.lon

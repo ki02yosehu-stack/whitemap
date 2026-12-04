@@ -239,4 +239,31 @@ class GpxImporterTest {
         assertEquals(6, dao.pointsOf(restored.id).size)
         assertEquals(0, dao.pointsOf(DEFAULT_MAP_ID).size)
     }
+
+    @Test
+    fun penColorsComeBackAfterReinstalling() = runBlocking {
+        // 1 回目は途中で朱に持ち替え、2 回目は同じ道を藍で
+        val red = PenColors.all[2].argb
+        val blue = PenColors.all[1].argb
+        var clock = 1_700_000_000_000L
+        for ((trip, pen) in listOf<(Int) -> Int?>({ if (it < 30) null else red }, { blue }).withIndex()) {
+            val id = dao.insertTrack(TrackEntity(startTime = clock))
+            for (i in 0..(if (trip == 0) 60 else 20)) {
+                clock += 3_000
+                dao.insertPoint(PointEntity(trackId = id, lat = lat0, lon = lon0 + i * 4 * dLon, time = clock, accuracy = 8f, color = pen(i)))
+            }
+            dao.finishTrack(id, clock)
+            clock += 86_400_000
+        }
+        fun summary(points: List<PointEntity>) = TrackGeometry.build(points, proj).strokes
+            .map { "level${it.level}/${Integer.toHexString(it.color)}x${it.coords.size}" }
+        val before = summary(dao.allPoints())
+        assertTrue(before.toString(), before.any { it.contains(Integer.toHexString(blue)) } && before.any { it.contains(Integer.toHexString(red)) })
+        val gpx = export()
+
+        dao.clearAll()
+        GpxImporter(app.database).import(gpx.byteInputStream())
+        assertEquals(before, summary(dao.allPoints()))
+        assertEquals(30, dao.allPoints().count { it.color == null })
+    }
 }

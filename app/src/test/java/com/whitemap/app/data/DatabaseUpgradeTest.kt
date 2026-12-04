@@ -18,8 +18,9 @@ import java.io.File
 /**
  * 古いアプリの記録が入った端末に、新しいアプリを上書きインストールしたとき、
  * 記録が消えずにそのまま読めること。
- * - 保存形式 1（0.1.0〜0.3.0）→ 3
- * - 保存形式 2（0.4.0）→ 3：旅と目印はすべて「いつもの地図」（墨）に入る
+ * - 保存形式 1（0.1.0〜0.3.0）→ 4
+ * - 保存形式 2（0.4.0）→ 4：旅と目印はすべて「いつもの地図」（墨）に入る
+ * - 保存形式 3（0.5.0）→ 4：これまでの道は色を持たず、地図のペンの色で描く
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -83,7 +84,7 @@ class DatabaseUpgradeTest {
         assertNull(dao.note("2026-12-01"))
         dao.putNote(DiaryNoteEntity("2026-12-01", "川沿いの銀杏が黄色かった", 1))
         assertEquals("川沿いの銀杏が黄色かった", dao.note("2026-12-01")!!.text)
-        assertEquals(3, app.database.openHelper.readableDatabase.version)
+        assertEquals(4, app.database.openHelper.readableDatabase.version)
         // 記録は「いつもの地図」に入っている
         assertEquals(listOf(DEFAULT_MAP_ID), dao.allTracks().map { it.mapId })
         assertEquals(50, dao.pointsOf(DEFAULT_MAP_ID).size)
@@ -110,8 +111,8 @@ class DatabaseUpgradeTest {
     fun upgradeFromVersion2PutsEverythingIntoTheUsualMap() = runBlocking {
         createVersion2Database()
 
-        val dao = app.database.mapDao() // 保存形式 2 → 3 に移行する
-        assertEquals(3, app.database.openHelper.readableDatabase.version)
+        val dao = app.database.mapDao() // 保存形式 2 → 3 → 4 に移行する
+        assertEquals(4, app.database.openHelper.readableDatabase.version)
 
         // 「いつもの地図」（墨）が 1 枚だけでき、選ばれている
         val map = dao.allMaps().single()
@@ -144,5 +145,45 @@ class DatabaseUpgradeTest {
         val map = app.database.mapDao().allMaps().single()
         assertEquals(DEFAULT_MAP_ID, map.id)
         assertEquals("いつもの地図", map.name)
+    }
+
+    /** 0.5.0（保存形式 3）：いつもの地図と旅行、それぞれに旅 1 回。 */
+    private fun createVersion3Database() = createOldDatabase(3) { db ->
+        db.execSQL("INSERT INTO maps (id, name, color, createdAt) VALUES (1, 'いつもの地図', ${PenColors.INK.argb}, 0)")
+        db.execSQL("INSERT INTO maps (id, name, color, createdAt) VALUES (2, '旅行', ${PenColors.all[2].argb}, 1)")
+        for (track in 1..2) {
+            val start = 1764547200000 + track * 86_400_000L
+            db.execSQL("INSERT INTO tracks (id, startTime, endTime, mapId) VALUES ($track, $start, ${start + 3_600_000}, $track)")
+            for (k in 0 until 20) {
+                db.execSQL(
+                    "INSERT INTO points (trackId, lat, lon, time, accuracy) VALUES ($track, ?, 139.7671, ?, 5.0)",
+                    arrayOf(35.6812 + k * 0.0001, start + k * 3000L),
+                )
+            }
+        }
+        db.execSQL("INSERT INTO landmarks (lat, lon, name, createdAt, mapId) VALUES (35.68, 139.76, '温泉', 1, 2)")
+    }
+
+    @Test
+    fun upgradeFromVersion3KeepsMapsAndDrawsOldRoadsWithTheMapPen() = runBlocking {
+        createVersion3Database()
+
+        val dao = app.database.mapDao() // 保存形式 3 → 4 に移行する
+        assertEquals(4, app.database.openHelper.readableDatabase.version)
+        assertEquals(listOf("いつもの地図", "旅行"), dao.allMaps().map { it.name })
+        assertEquals(20, dao.pointsOf(1).size)
+        assertEquals(20, dao.pointsOf(2).size)
+        assertEquals("温泉", dao.landmarksOf(2).single().name)
+        // これまでの道は、地図のペンの色で描く（色を持たない）
+        assertTrue(dao.allPoints().all { it.color == null })
+
+        // 色つきの点を足せて、日ごとに塗りかえられる
+        val red = PenColors.all[2].argb
+        dao.insertPoint(PointEntity(trackId = 1, lat = 36.0, lon = 140.0, time = 5, accuracy = 5f, color = red))
+        assertEquals(red, dao.pointsOf(1).first { it.time == 5L }.color)
+        val day = 1764547200000 + 86_400_000L
+        assertEquals(20, dao.recolorPoints(1, day, day + 86_400_000L, PenColors.all[1].argb))
+        assertEquals(0, dao.recolorPoints(2, day, day + 86_400_000L, null)) // 別の地図は塗りかえない
+        assertTrue(dao.pointsOf(1).filter { it.time >= day }.all { it.color == PenColors.all[1].argb })
     }
 }

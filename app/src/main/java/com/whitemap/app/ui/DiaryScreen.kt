@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
@@ -235,6 +236,7 @@ fun DayCard(
     day: DiaryDay,
     note: String?,
     onEditNote: () -> Unit,
+    onRecolor: () -> Unit,
     onOlder: (() -> Unit)?,
     onNewer: (() -> Unit)?,
     onClose: () -> Unit,
@@ -268,6 +270,9 @@ fun DayCard(
                     Icon(Icons.Filled.ChevronRight, contentDescription = "次の日")
                 }
                 Box(Modifier.width(1.dp).height(28.dp).background(Color(0xFFEAEAEA)))
+                IconButton(onClick = onRecolor) {
+                    Icon(Icons.Outlined.Palette, contentDescription = "この日の道の色を塗りかえる", tint = MapColors.InkSoft)
+                }
                 IconButton(onClick = onClose) { Icon(Icons.Filled.Close, contentDescription = "日記をとじる") }
             }
             HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = Color(0xFFF0F0F0))

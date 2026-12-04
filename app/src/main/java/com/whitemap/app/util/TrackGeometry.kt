@@ -11,8 +11,14 @@ import kotlin.math.sqrt
  * 描画用の 1 本の線。
  * @property level その道を通った回数（1 = 1回だけ）。多いほど濃く描く。
  * @property coords 座標列 [x0, y0, x1, y1, ...]（ローカル座標、メートル）。
+ * @property color ペンの色（ARGB）。[DEFAULT_PEN] なら地図のペンの色。
  */
-class RoadStroke(val level: Int, val coords: FloatArray)
+class RoadStroke(val level: Int, val coords: FloatArray, val color: Int = DEFAULT_PEN) {
+    companion object {
+        /** 「地図のペンの色で描く」を表す値（ARGB の 0 = 透明は、ペンの色には使わない）。 */
+        const val DEFAULT_PEN = 0
+    }
+}
 
 /** 描画用に組み立てた「道」のデータ。 */
 data class RoadNetwork(
@@ -72,14 +78,16 @@ object TrackGeometry {
             }
         }
 
-        // 2) 何回通ったかを「マス目 × 道の向き」ごとに数える
+        // 2) 何回通ったかを「マス目 × 道の向き」ごとに数える（いちばん最後に通ったときのペンの色も覚える）
         val visits = VisitCounter()
         val bins = projected.map { xy -> IntArray(xy.size / 2) { orientationBin(xy, it) } }
+        val pens = runs.map { run -> IntArray(run.size) { run[it].color ?: RoadStroke.DEFAULT_PEN } }
         runs.forEachIndexed { r, run ->
             val xy = projected[r]
             val bin = bins[r]
+            val pen = pens[r]
             val track = run[0].trackId
-            visits.touch(xy[0], xy[1], track, run[0].time, bin[0])
+            visits.touch(xy[0], xy[1], track, run[0].time, bin[0], pen[0])
             for (i in 1 until run.size) {
                 // 点の間を細かく区切って、飛ばされるマスが出ないようにする
                 val x0 = xy[i * 2 - 2]
@@ -93,19 +101,24 @@ object TrackGeometry {
                     val f = k.toDouble() / steps
                     visits.touch(
                         x0 + (x1 - x0) * f, y0 + (y1 - y0) * f,
-                        track, t0 + ((t1 - t0) * f).toLong(), bin[i],
+                        track, t0 + ((t1 - t0) * f).toLong(), bin[i], pen[i],
                     )
                 }
             }
         }
 
         // 3) 何度も通った道は、毎回の GPS のずれを平均して 1 本の線にまとめ、
-        //    通った回数が同じところごとに線をまとめる
+        //    通った回数とペンの色が同じところごとに線をまとめる。
+        //    色は、ほかの旅（または同じ旅でいったん離れてから）でそこを最後に通ったときの色にする（上から描き重ねるように）
         val strokes = ArrayList<RoadStroke>()
         projected.forEachIndexed { r, xy ->
             val n = xy.size / 2
             val bin = bins[r]
+            val run = runs[r]
             val levels = IntArray(n) { visits.count(xy[it * 2], xy[it * 2 + 1], bin[it]).coerceAtLeast(1) }
+            val colors = IntArray(n) {
+                visits.colorAt(xy[it * 2], xy[it * 2 + 1], bin[it], run[it].trackId, run[it].time, pens[r][it])
+            }
             val shown = FloatArray(n * 2)
             for (i in 0 until n) {
                 val x = xy[i * 2]
@@ -124,22 +137,26 @@ object TrackGeometry {
             }
             if (n == 1) {
                 // 単独の点も小さな丸として残す
-                strokes.add(RoadStroke(levels[0], floatArrayOf(shown[0], shown[1], shown[0], shown[1])))
+                strokes.add(RoadStroke(levels[0], floatArrayOf(shown[0], shown[1], shown[0], shown[1]), colors[0]))
                 return@forEachIndexed
             }
             val line = FloatList()
             var lineLevel = -1
+            var lineColor = RoadStroke.DEFAULT_PEN
             for (i in 1 until n) {
                 val level = minOf(levels[i - 1], levels[i])
-                if (level != lineLevel) {
-                    if (line.size >= 4) strokes.add(RoadStroke(lineLevel, line.toArray()))
+                // 点 i - 1 → i の区間は、点 i のペンで描いたものとする
+                val color = colors[i]
+                if (level != lineLevel || color != lineColor) {
+                    if (line.size >= 4) strokes.add(RoadStroke(lineLevel, line.toArray(), lineColor))
                     line.clear()
                     line.add(shown[i * 2 - 2], shown[i * 2 - 1])
                     lineLevel = level
+                    lineColor = color
                 }
                 line.add(shown[i * 2], shown[i * 2 + 1])
             }
-            if (line.size >= 4) strokes.add(RoadStroke(lineLevel, line.toArray()))
+            if (line.size >= 4) strokes.add(RoadStroke(lineLevel, line.toArray(), lineColor))
         }
         // 薄い線を先に、濃い線を後から描けるよう並べておく
         strokes.sortBy { it.level }
@@ -251,6 +268,10 @@ private class VisitCounter {
     private var sumX = DoubleArray(INITIAL)
     private var sumY = DoubleArray(INITIAL)
     private var samples = IntArray(INITIAL)
+    // そのマス・その向きをいちばん最後に通ったときの時刻・旅・ペンの色
+    private var newestTime = LongArray(INITIAL) { Long.MIN_VALUE }
+    private var newestTrack = LongArray(INITIAL)
+    private var newestPen = IntArray(INITIAL)
     private var size = 0
     private var sample = 0L
 
@@ -272,6 +293,10 @@ private class VisitCounter {
         sumX = sumX.copyOf(n)
         sumY = sumY.copyOf(n)
         samples = samples.copyOf(n)
+        val oldSize = newestTime.size
+        newestTime = newestTime.copyOf(n).also { it.fill(Long.MIN_VALUE, oldSize, n) }
+        newestTrack = newestTrack.copyOf(n)
+        newestPen = newestPen.copyOf(n)
     }
 
     // 直前に調べたマスのまわり 27 マスの番号。続く点はたいてい同じマスにあるので、表を引き直さずに済む
@@ -288,7 +313,7 @@ private class VisitCounter {
         return near
     }
 
-    fun touch(x: Double, y: Double, track: Long, time: Long, bin: Int) {
+    fun touch(x: Double, y: Double, track: Long, time: Long, bin: Int, pen: Int) {
         sample++
         val cx = cellIndex(x)
         val cy = cellIndex(y)
@@ -301,11 +326,29 @@ private class VisitCounter {
             lastTrack[c] = track
             lastTime[c] = time
             lastSample[c] = sample
+            // 旅は記録した順に並ぶとは限らない（読みこんだ古い GPX など）ので、時刻でくらべる
+            if (time >= newestTime[c]) {
+                newestTime[c] = time
+                newestTrack[c] = track
+                newestPen[c] = pen
+            }
         }
         val c = cells[13] // 真ん中（dx = dy = db = 0）
         sumX[c] += x
         sumY[c] += y
         samples[c]++
+    }
+
+    /**
+     * (track, time) の点を描くペンの色。そこをあとから別の旅で（または同じ旅でいったん離れてから）通っていれば、
+     * そのいちばん最後の色。そうでなければ、その点を記録したときのペン [own]。
+     * （同じ旅の続きでは自分の色を使う。まわりのマスまで印をつけているため、持ち替えた色が少し手前ににじまないように）
+     */
+    fun colorAt(x: Double, y: Double, bin: Int, track: Long, time: Long, own: Int): Int {
+        val c = index.get(key(cellIndex(x), cellIndex(y), bin))
+        if (c < 0) return own
+        val sameVisit = newestTrack[c] == track && newestTime[c] - time < TrackGeometry.REVISIT_GAP_MS
+        return if (sameVisit) own else newestPen[c]
     }
 
     fun count(x: Double, y: Double, bin: Int): Int {

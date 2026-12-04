@@ -26,11 +26,13 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -239,6 +241,86 @@ fun DeleteMapDialog(map: MapEntity, trips: Int, landmarks: Int, onConfirm: () ->
             )
         },
         confirmButton = { TextButton(onClick = onConfirm) { Text("消す", color = Color(0xFFC04040)) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("やめる") } },
+    )
+}
+
+/**
+ * ペンを持ち替えるボタン。いま持っているペンの色の丸で、押すとパレットが出る。
+ * 記録中に持ち替えると、そこから先の道がその色になる。
+ */
+@Composable
+fun PenButton(pen: Int, mapColor: Int, onChoose: (Int) -> Unit, modifier: Modifier = Modifier) {
+    var open by remember { mutableStateOf(false) }
+    Box(modifier) {
+        Surface(
+            onClick = { open = true },
+            shape = CircleShape,
+            color = Color.White,
+            shadowElevation = 3.dp,
+            modifier = Modifier.size(48.dp).semantics { contentDescription = "ペンを持ちかえる" },
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Box(
+                    Modifier
+                        .size(26.dp)
+                        .border(1.dp, Color(0xFFE0E0E0), CircleShape)
+                        .padding(3.dp)
+                        .background(Color(pen), CircleShape),
+                )
+            }
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp).width(280.dp)) {
+                Text(
+                    "ペン · ${PenColors.nameOf(pen) ?: ""}" + if (pen == mapColor) "（この地図の色）" else "",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MapColors.InkSoft,
+                )
+                Spacer(Modifier.height(10.dp))
+                PenPalette(selected = pen, onSelect = { onChoose(it); open = false })
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "記録の途中でも持ちかえられます。同じ道を違う色で通ったときは、最後に通った色になります。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MapColors.InkSoft,
+                )
+            }
+        }
+    }
+}
+
+/** 日記の 1 日の道を、選んだペンの色に塗りかえる。 */
+@Composable
+fun RecolorDayDialog(
+    date: java.time.LocalDate,
+    mapColor: Int,
+    onRecolor: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var color by rememberSaveable(date) { mutableIntStateOf(mapColor) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("この日の道の色", style = MaterialTheme.typography.titleMedium) },
+        text = {
+            Column {
+                Text(
+                    "${DiaryFormat.date(date, java.time.LocalDate.now())} にこの地図で記録した道を、すべてこの色にします。",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    "ペンの色 · ${PenColors.nameOf(color) ?: ""}" + if (color == mapColor) "（この地図の色）" else "",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MapColors.InkSoft,
+                )
+                Spacer(Modifier.height(8.dp))
+                PenPalette(selected = color, onSelect = { color = it })
+                Spacer(Modifier.height(12.dp))
+                PenPreview(color)
+            }
+        },
+        confirmButton = { TextButton(onClick = { onRecolor(color) }) { Text("塗りかえる") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("やめる") } },
     )
 }

@@ -127,4 +127,35 @@ class GpxReaderTest {
         assertTrue(out.toString(), out.toString().contains("""<wm:map key="3" name="藍" color="#1F3F73"/>"""))
         assertEquals(0xFF1F3F73.toInt(), read(out.toString()).maps.single().color)
     }
+
+    @Test
+    fun keepsPenColorsWithinOneTrip() {
+        val red = 0xFFB8402A.toInt()
+        val points = (0 until 6).map { i ->
+            PointEntity(trackId = 1, lat = 35.68 + i * 1e-4, lon = 139.76, time = 1_700_000_000_000 + i * 1000L, accuracy = 5f,
+                color = if (i in 2..3) red else null)
+        }
+        val out = StringWriter()
+        GpxWriter.write(out, points, emptyList())
+        val xml = out.toString()
+        // 旅は 1 つのまま、色が変わるところで区間（trkseg）を分ける
+        assertEquals(1, Regex("<trk>").findAll(xml).count())
+        assertEquals(3, Regex("<trkseg>").findAll(xml).count())
+        assertTrue(xml, xml.contains("<wm:pen>#B8402A</wm:pen>"))
+
+        val data = read(xml)
+        assertEquals(1, data.tracks.size)
+        assertEquals(listOf(null, null, red, red, null, null), data.tracks[0].map { it.pen })
+    }
+
+    @Test
+    fun ignoresBrokenPenColors() {
+        val data = read(
+            """<gpx xmlns:wm="urn:whitemap:gpx:1"><trk><trkseg>
+              <trkpt lat="35" lon="139"/>
+              <extensions><wm:pen>ぺん</wm:pen></extensions>
+            </trkseg></trk></gpx>""",
+        )
+        assertNull(data.tracks.single().single().pen)
+    }
 }

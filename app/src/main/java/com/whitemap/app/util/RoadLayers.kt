@@ -15,11 +15,13 @@ import kotlin.math.min
 class RoadLayers private constructor(val lods: List<Lod>) {
 
     /**
-     * ひとまとまりの線。同じ区画・同じ濃さ（[level]）の線をまとめている。
+     * ひとまとまりの線。同じ区画・同じ濃さ（[level]）・同じペン（[color]）の線をまとめている。
      * minX〜maxY はこのまとまりが実際に描く範囲（ローカル座標、m）。
      */
     class Bucket(
         val level: Int,
+        /** ペンの色（ARGB）。[RoadStroke.DEFAULT_PEN] なら地図のペンの色。 */
+        val color: Int,
         val minX: Float,
         val minY: Float,
         val maxX: Float,
@@ -64,13 +66,15 @@ class RoadLayers private constructor(val lods: List<Lod>) {
         }
 
         /**
-         * 同じ濃さで描く線どうしが端でつながっていれば、1 本にまとめる。
+         * 同じ濃さ・同じペンで描く線どうしが端でつながっていれば、1 本にまとめる。
          * 道は通った回数が変わるところで切れているが、4 回以上はどれも同じ黒なので、切れたままだと
          * 短い線が何万本にもなり、縮小しても描く点が減らない。つなぐ点がまったく同じ位置なので、見た目は変わらない。
          */
         fun join(strokes: List<RoadStroke>): List<RoadStroke> {
             val out = ArrayList<RoadStroke>()
-            for ((level, group) in strokes.groupBy { min(it.level, MAX_LEVEL) }.toSortedMap()) {
+            val groups = strokes.groupBy { min(it.level, MAX_LEVEL) to it.color }
+            for ((style, group) in groups.entries.sortedBy { it.key.first }) {
+                val (level, color) = style
                 val startsAt = HashMap<Long, ArrayDeque<Int>>()
                 val endPoints = HashSet<Long>()
                 group.forEachIndexed { i, st ->
@@ -89,7 +93,7 @@ class RoadLayers private constructor(val lods: List<Lod>) {
                         used[next] = true
                         line.appendSkippingFirst(group[next].coords)
                     }
-                    out.add(RoadStroke(level, line.toArray()))
+                    out.add(RoadStroke(level, line.toArray(), color))
                 }
                 // 線の始まり（ほかの線の終わりにつながっていない線）から先につなぐ
                 group.forEachIndexed { i, st ->
@@ -121,15 +125,17 @@ class RoadLayers private constructor(val lods: List<Lod>) {
 
         private fun buildLod(strokes: List<RoadStroke>, tolerance: Float): Lod {
             val tile = tileSizeFor(tolerance)
-            val groups = HashMap<Long, Group>()
+            // ペンの色 → (区画, 濃さ) → 線
+            val groups = HashMap<Int, HashMap<Long, Group>>()
             for (stroke in strokes) {
                 val level = stroke.level
+                val byTile = groups.getOrPut(stroke.color) { HashMap() }
                 val coords = if (tolerance > 0f) simplify(stroke.coords, tolerance) else stroke.coords
                 splitIntoTiles(coords, tile) { tx, ty, piece ->
-                    groups.getOrPut(groupKey(tx, ty, level)) { Group(level) }.add(piece)
+                    byTile.getOrPut(groupKey(tx, ty, level)) { Group(level, stroke.color) }.add(piece)
                 }
             }
-            val buckets = groups.values
+            val buckets = groups.values.flatMap { it.values }
                 .map { it.toBucket() }
                 .sortedBy { it.level }
             return Lod(tolerance, tile, buckets)
@@ -226,7 +232,7 @@ class RoadLayers private constructor(val lods: List<Lod>) {
         }
     }
 
-    private class Group(val level: Int) {
+    private class Group(val level: Int, val color: Int) {
         val lines = ArrayList<FloatArray>()
         var minX = Float.POSITIVE_INFINITY
         var minY = Float.POSITIVE_INFINITY
@@ -245,6 +251,6 @@ class RoadLayers private constructor(val lods: List<Lod>) {
             }
         }
 
-        fun toBucket() = Bucket(level, minX, minY, maxX, maxY, lines)
+        fun toBucket() = Bucket(level, color, minX, minY, maxX, maxY, lines)
     }
 }

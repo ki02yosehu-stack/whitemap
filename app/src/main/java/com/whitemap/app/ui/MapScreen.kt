@@ -110,6 +110,9 @@ fun MapScreen(vm: MapViewModel = viewModel()) {
     var editingNote by rememberSaveable { mutableStateOf<LocalDate?>(null) }
     val maps by vm.maps.collectAsStateWithLifecycle()
     val currentMap by vm.currentMap.collectAsStateWithLifecycle()
+    val currentPen by vm.currentPen.collectAsStateWithLifecycle()
+    // 日記で、色を塗りかえている日
+    var recoloringDay by rememberSaveable { mutableStateOf<LocalDate?>(null) }
     val penColor = currentMap?.color ?: PenColors.INK.argb
     // 地図の一覧・編集
     var showMapList by remember { mutableStateOf(false) }
@@ -263,6 +266,7 @@ fun MapScreen(vm: MapViewModel = viewModel()) {
                         day = view.day,
                         note = notes[view.day.date],
                         onEditNote = { editingNote = view.day.date },
+                        onRecolor = { recoloringDay = view.day.date },
                         onOlder = older?.let { { vm.openDay(it.date) } },
                         onNewer = newer?.let { { vm.openDay(it.date) } },
                         onClose = { vm.closeDay() },
@@ -355,33 +359,40 @@ fun MapScreen(vm: MapViewModel = viewModel()) {
                 )
             }
 
-            // 下：記録ボタン
-            ExtendedFloatingActionButton(
-                onClick = {
-                    when {
-                        isRecording -> TrackingService.stop(context)
-                        hasPermission -> {
-                            follow = true
-                            TrackingService.start(context)
+            // 下：ペンと記録ボタン
+            Row(Modifier.align(Alignment.BottomCenter), verticalAlignment = Alignment.CenterVertically) {
+                PenButton(
+                    pen = currentPen ?: penColor,
+                    mapColor = penColor,
+                    onChoose = { vm.choosePen(it) },
+                )
+                Spacer(Modifier.width(12.dp))
+                ExtendedFloatingActionButton(
+                    onClick = {
+                        when {
+                            isRecording -> TrackingService.stop(context)
+                            hasPermission -> {
+                                follow = true
+                                TrackingService.start(context)
+                            }
+                            else -> {
+                                startAfterGrant = true
+                                permissionLauncher.launch(locationPermissions)
+                            }
                         }
-                        else -> {
-                            startAfterGrant = true
-                            permissionLauncher.launch(locationPermissions)
-                        }
-                    }
-                },
-                modifier = Modifier.align(Alignment.BottomCenter),
-                containerColor = if (isRecording) Color.White else MapColors.Ink,
-                contentColor = if (isRecording) MapColors.Ink else Color.White,
-                icon = {
-                    Icon(
-                        if (isRecording) Icons.Filled.Stop else Icons.Filled.FiberManualRecord,
-                        contentDescription = null,
-                        tint = if (isRecording) MapColors.Ink else Color(0xFFE05050),
-                    )
-                },
-                text = { Text(if (isRecording) "記録をとめる" else "道をつくる") },
-            )
+                    },
+                    containerColor = if (isRecording) Color.White else MapColors.Ink,
+                    contentColor = if (isRecording) MapColors.Ink else Color.White,
+                    icon = {
+                        Icon(
+                            if (isRecording) Icons.Filled.Stop else Icons.Filled.FiberManualRecord,
+                            contentDescription = null,
+                            tint = if (isRecording) MapColors.Ink else Color(0xFFE05050),
+                        )
+                    },
+                    text = { Text(if (isRecording) "記録をとめる" else "道をつくる") },
+                )
+            }
         }
 
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(bottom = 80.dp))
@@ -426,6 +437,14 @@ fun MapScreen(vm: MapViewModel = viewModel()) {
             onSave = { text -> vm.setNote(date, text); editingNote = null },
             onDismiss = { editingNote = null },
             maxLength = NOTE_MAX_LENGTH,
+        )
+    }
+    recoloringDay?.let { date ->
+        RecolorDayDialog(
+            date = date,
+            mapColor = penColor,
+            onRecolor = { color -> vm.recolorDay(date, color); recoloringDay = null },
+            onDismiss = { recoloringDay = null },
         )
     }
     if (showMapList) {
@@ -499,6 +518,7 @@ fun MapScreen(vm: MapViewModel = viewModel()) {
                         "・「道をつくる」を押して出かけると、通ったところが道になります（画面を消していても記録します）。\n" +
                         "・同じところを何度も通ると、その道はだんだん濃くなります。\n" +
                         "・左上のカードを押すと、地図を切りかえられます（いつもの地図、旅行、通勤など）。地図ごとにペンの色を選べ、記録はそのとき選んでいる地図に入ります。\n" +
+                        "・「道をつくる」の左の丸でペンを持ちかえると、1 枚の地図の中でも色を使い分けられます（記録の途中でも）。同じ道を違う色で通ったときは、最後に通った色になります。日記の日のカードのパレットから、その日の道の色をあとから塗りかえることもできます。\n" +
                         "・地図を長押しすると、そこに目印を書きこめます。目印をタップすると名前の変更・削除ができます。\n" +
                         "・2本指で拡大・縮小、2本指をひねると回転、ダブルタップで拡大。回したときは右上の矢印で北が上に戻ります。\n" +
                         "・右上の本のボタンで日記を開くと、日ごとに歩いた道を見返せます。その日のカードの下を押すと、一言メモを残せます。\n" +

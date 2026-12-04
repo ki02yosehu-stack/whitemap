@@ -39,6 +39,11 @@ data class PointEntity(
     val lon: Double,
     val time: Long,
     val accuracy: Float,
+    /**
+     * この点を記録したときのペンの色（ARGB）。null なら地図のペンの色で描く
+     * （0.5.0 以前の記録はすべて null。地図の色を変えると、いっしょに変わる）。
+     */
+    val color: Int? = null,
 )
 
 /** 自分で書き込む目印（お気に入りの店、景色のいい場所など）。 */

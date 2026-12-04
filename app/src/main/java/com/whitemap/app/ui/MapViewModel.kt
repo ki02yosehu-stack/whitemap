@@ -66,6 +66,31 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         combine(maps, selectedMapId) { maps, id -> maps.firstOrNull { it.id == id } ?: maps.firstOrNull() }
             .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    // ---- ペン（1 枚の地図の中で色を使い分ける） ----
+
+    /** いま持っているペンの色（ARGB）。地図のペンの色のままなら null。地図ごとに覚えておく。 */
+    val currentPen: StateFlow<Int?> =
+        combine(selectedMapId, prefs.pens) { id, pens -> pens[id] }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    /** ペンを持ち替える。記録中なら、そこから先の道がこの色になる。地図の色を選ぶと「地図の色」に戻る。 */
+    fun choosePen(color: Int) {
+        val map = currentMap.value ?: return
+        prefs.setPen(map.id, color.takeIf { it != map.color })
+    }
+
+    /**
+     * その日にこの地図で記録した道を、すべてそのペンの色に塗りかえる。地図の色を選ぶと「地図の色」に戻す。
+     * 日付は端末のタイムゾーンで区切る（日記と同じ）。
+     */
+    fun recolorDay(date: LocalDate, color: Int) {
+        val map = currentMap.value ?: return
+        val zone = ZoneId.systemDefault()
+        val from = date.atStartOfDay(zone).toInstant().toEpochMilli()
+        val to = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        viewModelScope.launch { dao.recolorPoints(map.id, from, to, color.takeIf { it != map.color }) }
+    }
+
     fun selectMap(id: Long) {
         if (id == selectedMapId.value) return
         closeDay()

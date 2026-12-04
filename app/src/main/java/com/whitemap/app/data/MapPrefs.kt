@@ -36,6 +36,29 @@ class MapPrefs(context: Context) {
         _selectedMapId.value = id
     }
 
+    private val _pens = MutableStateFlow(
+        prefs.all.mapNotNull { (key, value) ->
+            val id = key.removePrefix(KEY_PEN_PREFIX).takeIf { key.startsWith(KEY_PEN_PREFIX) }?.toLongOrNull()
+            if (id != null && value is Int) id to value else null
+        }.toMap()
+    )
+
+    /**
+     * 地図ごとに、いま持っているペンの色（ARGB）。地図の id がなければ、その地図のペンの色を使う。
+     * 記録中に持ち替えると、そこから先の道がその色になる。
+     */
+    val pens: StateFlow<Map<Long, Int>> = _pens.asStateFlow()
+
+    /** その地図で持っているペン。null なら地図のペンの色。 */
+    fun penFor(mapId: Long): Int? = _pens.value[mapId]
+
+    /** ペンを持ち替える。null で地図のペンの色に戻す。 */
+    fun setPen(mapId: Long, color: Int?) {
+        val key = KEY_PEN_PREFIX + mapId
+        if (color == null) prefs.edit().remove(key).apply() else prefs.edit().putInt(key, color).apply()
+        _pens.value = if (color == null) _pens.value - mapId else _pens.value + (mapId to color)
+    }
+
     fun camera(): SavedCamera? {
         if (!prefs.contains(KEY_CAM_X)) return null
         return SavedCamera(
@@ -66,6 +89,7 @@ class MapPrefs(context: Context) {
         const val KEY_CAM_FOLLOW = "cam_follow"
         const val KEY_CAM_ROTATION = "cam_rotation"
         const val KEY_MAP_ID = "map_id"
+        const val KEY_PEN_PREFIX = "pen_"
     }
 }
 

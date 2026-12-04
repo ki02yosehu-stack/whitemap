@@ -16,15 +16,16 @@ import androidx.sqlite.db.SupportSQLiteDatabase
  *
  * - 1: 旅・地点・目印（0.1.0〜0.3.0）
  * - 2: 日記の一言メモ（diary_notes）を追加（0.4.0）
- * - 3: 地図を用途別に分ける（maps を追加し、旅と目印に mapId を足す）（0.5.0〜）
+ * - 3: 地図を用途別に分ける（maps を追加し、旅と目印に mapId を足す）（0.5.0）
+ * - 4: 1 枚の地図でペンを持ち替える（points に color を足す。null は地図のペンの色）（0.6.0〜）
  */
 @Database(
     entities = [
         MapEntity::class, TrackEntity::class, PointEntity::class, LandmarkEntity::class, DiaryNoteEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = true,
-    autoMigrations = [AutoMigration(from = 1, to = 2)],
+    autoMigrations = [AutoMigration(from = 1, to = 2), AutoMigration(from = 3, to = 4)],
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun mapDao(): MapDao

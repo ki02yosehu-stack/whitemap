@@ -40,6 +40,8 @@ class TrackingService : Service() {
     private val writeLock = Mutex()
     private var stopUpdates: (() -> Unit)? = null
     @Volatile private var trackId: Long? = null
+    /** いま記録している旅の地図。 */
+    @Volatile private var trackMapId: Long? = null
     private var recordJob: Job? = null
     private val filter = LocationFilter()
 
@@ -115,6 +117,7 @@ class TrackingService : Service() {
                     val now = System.currentTimeMillis()
                     trackId?.let { dao.finishTrack(it, now) }
                     trackId = dao.insertTrack(TrackEntity(startTime = now, mapId = mapId))
+                    trackMapId = mapId
                 }
                 if (!started) {
                     started = true
@@ -148,6 +151,8 @@ class TrackingService : Service() {
             lon = location.longitude,
             time = location.time,
             accuracy = location.accuracy,
+            // そのとき持っているペンの色（持ち替えても旅は区切らない。区切ると道が途切れてしまうため）
+            color = trackMapId?.let { prefs.penFor(it) },
         )
         scope.launch { writeLock.withLock { dao.insertPoint(point) } }
     }

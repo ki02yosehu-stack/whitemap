@@ -89,6 +89,16 @@ interface MapDao {
     )
     suspend fun pointsOf(mapId: Long): List<PointEntity>
 
+    /**
+     * その地図の、時刻が from〜to（ミリ秒、to は含まない）の点のペンの色を塗りかえる。color が null なら地図の色に戻す。
+     * @return 塗りかえた点の数
+     */
+    @Query(
+        "UPDATE points SET color = :color WHERE time >= :fromTime AND time < :toTime " +
+            "AND trackId IN (SELECT id FROM tracks WHERE mapId = :mapId)"
+    )
+    suspend fun recolorPoints(mapId: Long, fromTime: Long, toTime: Long, color: Int?): Int
+
     /** すべての地図の点（どの地図にも属さない点は除く）。 */
     @Query(
         "SELECT points.* FROM points JOIN tracks ON points.trackId = tracks.id " +
